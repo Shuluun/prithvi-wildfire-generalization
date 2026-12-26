@@ -121,8 +121,8 @@ the **8 spectral channels** instead of frozen Prithvi features (523,809 params â
 Prithvi decoder).
 
 - Event-level OOF: **IoU 0.577 / Dice 0.679 / AUROC 0.935**, AUPRC 0.796.
-- The spectral CNN is statistically indistinguishable from the RF (IoU 0.577 vs 0.564; overlapping
-  CIs) and tracks it across every burn-fraction bin.
+- The spectral CNN performs similarly to the RF (IoU 0.577 vs 0.564; overlapping CIs, no paired
+  test) and tracks it across every burn-fraction bin.
 
 Because the *only* thing that changes between the Prithvi decoder and this control is the **input
 representation**, the resulting gap isolates representation content from decoder capacity.
