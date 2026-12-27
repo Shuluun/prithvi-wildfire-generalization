@@ -26,7 +26,7 @@ import numpy as np
 import torch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from src.data.paths import HLS_BURN_SCARS_DIR, RESULTS_ROOT  # noqa: E402
+from src.data.paths import HLS_BURN_SCARS_DIR, RUN_ROOT as RESULTS_ROOT  # noqa: E402
 from _m5_common import DEVICE, load_mask, run_experiment  # noqa: E402
 from src.m5.models import SpectralCNN  # noqa: E402
 

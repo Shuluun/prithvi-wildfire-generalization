@@ -1,8 +1,45 @@
-# Reproducibility
+# Rebuilding the wildfire benchmark
 
-This document records every step needed to reproduce the study's inputs, splits, models, and
-figures. It does **not** re-run the expensive experiments; it records what a clean checkout must
-have and what each command produces.
+**Status** — The historical performance comparison is withdrawn. A full rebuild is pending.
+The new run uses the committed event and fold manifests. Do not regenerate them from
+scratch for a like-for-like rerun.
+
+## Active workflow
+
+1. Use Python 3.11 with the environment specified in the repository. Set
+   `PRITHVI_WF_ROOT` to the directory containing `data/raw/hls_burn_scars/`.
+   For each primary row of `data/metadata/event_attributes.csv`, provide
+   `<split>/<image_id>_merged.tif` and `<split>/<image_id>.mask.tif` beneath that directory.
+   Use the exact split strings from the table (training and validation). The encoder
+   registry must be able to load the foundation weights.
+2. Run `python scripts/rebuild_wildfire.py --run review01 --check-only`.
+   This checks both manifests and presence of 1,152 image and mask files. It does not
+   decode imagery, download weights or test model outputs.
+3. Run `python scripts/rebuild_wildfire.py --run review01`. Use a new run name for
+   every attempt. The driver runs tests, encoder verification and smoke checks,
+   extraction, numerical validation, five model fits with the shared outer folds,
+   comparison, post-run tests and figure generation. The float16 feature arrays alone
+   take about 4.5 GiB. Additional space is required for weights and predictions.
+4. Inspect `results/layout-v2/review01/m4a/prithvi_cache/`. The metadata records
+   a hash of the actual loaded encoder tensors, not a vendor-signed checkpoint ID.
+   The sanity check independently re-extracts four chips with seed 0 and requires
+   agreement at rtol 0.001 and atol 0.00001. To check all chips with the same
+   environment, set `PRITHVI_WF_RUN=review01` and pass `sanity --n 576` to
+   `scripts/m4a_prithvi_feasibility.py`. Training refuses unverified runs.
+5. Check per-event predictions, `m5_compare/` tables and `figures/final/` in that
+   run directory. The comparison checks unique event/image/fold assignments, run name,
+   and a common feature cache for all Prithvi readouts. The qualitative panels use
+   percentiles of reference burned fraction selected independently of either model's score.
+   Inspect validity masks and overlay alignment before drawing scientific conclusions.
+
+If running a stage manually, use the same `PRITHVI_WF_RUN` throughout. Keep each
+run immutable. Do not copy earlier shards, predictions or tables into a fresh directory.
+Changing model code, inputs, weights or dependencies warrants a new run.
+
+## Historical workflow for reference only
+
+The commands, paths and checklist below describe the earlier release. Archived output
+tables cannot reproduce the corrected benchmark. Use the driver above for the new protocol.
 
 ## 1. Environment
 

@@ -15,7 +15,7 @@ import pytest
 import torch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from src.data.paths import RESULTS_ROOT  # noqa: E402
+from src.data.paths import RUN_ROOT as RESULTS_ROOT  # noqa: E402
 from src.models import prithvi  # noqa: E402
 
 
@@ -96,10 +96,31 @@ def test_extract_layer_features_shapes():
 def test_extract_layer_features_drops_cls():
     model = _fake_model()
     # tag the CLS token so we can verify it is removed from the reshaped maps
-    raw = [torch.full((1, 1025, 1024), 7.0) for _ in range(24)]
+    raw = [torch.full((1, 5, 3), 7.0) for _ in range(24)]
+    for block in raw:
+        block[:, 0, :] = -1
     model.forward_features = lambda x: raw
     feats = prithvi.extract_layer_features(model, None)
     assert torch.all(feats[5] == 7.0)
+
+
+@pytest.mark.parametrize("side,channels", [(2, 3), (3, 7), (32, 1024)])
+def test_each_patch_keeps_its_channels(side, channels):
+    # For the native shape, N and C are both 1024. Even a shape test with
+    # correct strides misses a swap. Encode a unique ID for every scalar.
+    n = side * side
+    patches = torch.arange(2 * n * channels).reshape(2, n, channels)
+    raw = torch.cat([torch.full((2, 1, channels), -1), patches], dim=1)
+    model = _fake_model()
+    model.forward_features = lambda x: [raw] * 24
+    for grid in prithvi.extract_layer_features(model, None).values():
+        assert grid.shape == (2, channels, side, side)
+        assert grid.is_contiguous()
+        assert torch.equal(grid.flatten(2).transpose(1, 2), patches)
+        assert torch.equal(grid[1, :, 1, 0], patches[1, side, :])
+    # Negative control: the previous direct reshape has the very same shape.
+    wrong = patches.reshape(2, channels, side, side)
+    assert not torch.equal(wrong.flatten(2).transpose(1, 2), patches)
 
 
 def test_extract_layer_features_nonsquare_raises():
@@ -124,6 +145,10 @@ def test_cache_metadata(cache_dir):
     with open(os.path.join(cache_dir, "m4a_cache_metadata.json"),
               encoding="utf-8") as fh:
         meta = json.load(fh)
+    from src.models import feature_cache
+    assert meta["layout"] == feature_cache.LAYOUT
+    assert len(meta["encoder_sha256"]) == 64
+    assert len(meta["index_sha256"]) == 64
     assert meta["model_id"] == "ibm-nasa-geospatial/Prithvi-EO-2.0-300M"
     assert meta["backbone"] == "prithvi_eo_v2_300"
     assert meta["selected_layers"] == [5, 11, 17, 23]

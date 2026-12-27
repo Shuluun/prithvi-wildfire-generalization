@@ -20,7 +20,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from src.data.paths import HLS_BURN_SCARS_DIR, METADATA_ROOT, RESULTS_ROOT  # noqa: E402
+from src.data.paths import HLS_BURN_SCARS_DIR, METADATA_ROOT, RUN_ROOT as RESULTS_ROOT  # noqa: E402
 
 HUE = "#2c7fb8"
 MUTED = "#636363"

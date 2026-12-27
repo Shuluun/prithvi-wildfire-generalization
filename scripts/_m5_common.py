@@ -22,7 +22,8 @@ import torch
 import torch.nn as nn
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from src.data.paths import HLS_BURN_SCARS_DIR, METADATA_ROOT, RESULTS_ROOT  # noqa: E402
+from src.data.paths import HLS_BURN_SCARS_DIR, METADATA_ROOT, RUN_ID, RUN_ROOT as RESULTS_ROOT  # noqa: E402
+from src.models import feature_cache  # noqa: E402
 from src.data.splits import SPLITS_DIR  # noqa: E402
 from src.evaluation.bootstrap import bootstrap_ci, summarize_events  # noqa: E402
 from src.evaluation.metrics import per_chip_metrics, select_threshold  # noqa: E402
@@ -35,7 +36,7 @@ DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 METRIC_COLS = ["iou", "dice", "precision", "recall", "auprc", "auroc"]
 OPT = dict(lr=1e-3, weight_decay=1e-4, max_epochs=50, patience=5)
 
-CACHE_FEAT = os.path.join(RESULTS_ROOT, "m4a", "prithvi_cache", "features")
+
 
 
 # --------------------------------------------------------------------------- #
@@ -54,14 +55,14 @@ def load_mask(image_id, split_dir):
 
 def load_prithvi_concat(image_id, split_dir=None):
     """(1, 4096, 32, 32) fp32 — concatenated frozen layers [5,11,17,23]."""
-    a = np.load(os.path.join(CACHE_FEAT, f"{image_id}.npy"))  # (4,1024,32,32) fp16
+    a = feature_cache.load_features(image_id)  # (4,1024,32,32) fp16
     a = a.astype(np.float32).reshape(1, -1, a.shape[2], a.shape[3])
     return torch.from_numpy(a).to(DEVICE)
 
 
 def load_prithvi_layers(image_id, split_dir=None):
     """(1, 4, 1024, 32, 32) fp32 — frozen layers kept separate (for the decoder)."""
-    a = np.load(os.path.join(CACHE_FEAT, f"{image_id}.npy"))  # (4,1024,32,32) fp16
+    a = feature_cache.load_features(image_id)  # (4,1024,32,32) fp16
     return torch.from_numpy(a.astype(np.float32))[None].to(DEVICE)
 
 
@@ -224,6 +225,9 @@ def run_experiment(build_model, load_features, out_root, tag, arch_desc,
                  "iou", "dice", "precision", "recall", "auprc", "auroc",
                  "true_burn_fraction", "pred_burn_fraction", "n_valid"]
     oof = oof[col_order].sort_values("event_id").reset_index(drop=True)
+    oof["run_id"] = RUN_ID
+    if tag in {"m5a", "m5b"}:
+        oof["feature_cache_id"] = feature_cache.cache_id()
     oof.to_csv(os.path.join(out_root, f"{tag}_event_oof_predictions.csv"),
                index=False)
     pd.DataFrame(fold_rows).to_csv(os.path.join(out_root, f"{tag}_fold_summary.csv"),

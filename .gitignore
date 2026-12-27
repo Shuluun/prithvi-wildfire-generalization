@@ -58,3 +58,6 @@ Thumbs.db
 .idea/
 .vscode/
 *.log
+
+# Regenerated features, validation receipts and model outputs
+/results/layout-v2/

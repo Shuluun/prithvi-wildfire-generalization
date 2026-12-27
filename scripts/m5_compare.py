@@ -20,7 +20,8 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from src.data.paths import HLS_BURN_SCARS_DIR, METADATA_ROOT, RESULTS_ROOT  # noqa: E402
+from src.data.paths import HLS_BURN_SCARS_DIR, METADATA_ROOT, RUN_ID, RUN_ROOT as RESULTS_ROOT  # noqa: E402
+from src.models import feature_cache  # noqa: E402
 from src.evaluation.bootstrap import bootstrap_ci, summarize_events  # noqa: E402
 
 OUT = os.path.join(RESULTS_ROOT, "m5_compare")
@@ -55,14 +56,27 @@ def load_attrs():
 
 def load_model_matrix():
     """Merge all 5 OOF CSVs on event_id, suffix = model key."""
+    cache_id = feature_cache.cache_id()
+    manifest = pd.read_csv(os.path.join(METADATA_ROOT, "splits", "split_k5_event_seed42.csv"))
+    keys = ["event_id", "image_id", "fold"]
+    expected = manifest.loc[manifest.role == "test", keys].sort_values("event_id").reset_index(drop=True)
+    if len(expected) != 576 or not expected.event_id.is_unique:
+        raise ValueError("Invalid test manifest")
     oofs = {}
     for key, (path, _pred, _name) in MODELS.items():
-        df = pd.read_csv(path)
+        df = pd.read_csv(path, dtype={"run_id": str})
+        if "run_id" not in df or not df["run_id"].eq(RUN_ID).all():
+            raise ValueError(f"{key}: missing or incorrect run ID")
+        if key in {"linear", "mlp", "decoder"} and (
+                "feature_cache_id" not in df or not df["feature_cache_id"].eq(cache_id).all()):
+            raise ValueError(f"{key}: predictions do not match this verified feature cache")
+        if not df[keys].sort_values("event_id").reset_index(drop=True).equals(expected):
+            raise ValueError(f"{key}: events, images or held-out folds differ from the manifest")
         oofs[key] = df[["event_id", "image_id"] + METRIC_COLS +
                        ["true_burn_fraction", "pred_burn_fraction"]]
     m = oofs["rf"]
     for key in ["linear", "mlp", "decoder", "spectral"]:
-        m = m.merge(oofs[key], on="event_id", suffixes=("", f"_{key}"))
+        m = m.merge(oofs[key], on="event_id", suffixes=("", f"_{key}"), validate="one_to_one")
     # rf columns keep their base names (iou, dice, ...); non-rf get _{key} suffix
     return m
 

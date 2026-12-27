@@ -20,7 +20,7 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from src.data.paths import RESULTS_ROOT  # noqa: E402
+from src.data.paths import RUN_ROOT as RESULTS_ROOT  # noqa: E402
 from src.evaluation.bootstrap import bootstrap_ci  # noqa: E402
 
 DELTA_METRICS = ["iou", "dice", "auprc", "auroc"]

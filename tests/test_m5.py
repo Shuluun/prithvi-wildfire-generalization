@@ -14,7 +14,7 @@ import pytest
 import torch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from src.data.paths import RESULTS_ROOT  # noqa: E402
+from src.data.paths import RUN_ROOT as RESULTS_ROOT  # noqa: E402
 from src.m5.models import PointwiseMLP, SpatialDecoder, SpectralCNN  # noqa: E402
 
 

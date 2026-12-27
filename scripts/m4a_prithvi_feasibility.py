@@ -4,9 +4,9 @@ Subcommands:
   verify   load the foundation backbone, verify architecture + full freeze,
            and empirically confirm native 512x512 inference (dynamic sincos
            positional embedding; no resize, no pos-embed adaptation).
-  smoke    preprocessing sanity checks + encoder smoke test on 5-10 real chips.
+  smoke    preprocessing sanity checks + encoder smoke test on 4 real chips.
   extract  cache frozen [5,11,17,23] layer representations for all 576 primary
-           Wildfire events (float16) on D:.
+           Wildfire events (float16) in a new run.
   sanity   numerical cache sanity: re-extract a sample and compare to cache.
 
 Usage (from repo root):
@@ -16,8 +16,6 @@ Usage (from repo root):
   python scripts/m4a_prithvi_feasibility.py sanity
 """
 import argparse
-import gc
-import json
 import os
 import sys
 import time
@@ -27,11 +25,11 @@ import pandas as pd
 import torch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from src.data.paths import HLS_BURN_SCARS_DIR, METADATA_ROOT, RESULTS_ROOT  # noqa: E402
-from src.models import prithvi  # noqa: E402
+from src.data.paths import HLS_BURN_SCARS_DIR, METADATA_ROOT, RUN_ROOT as RESULTS_ROOT  # noqa: E402
+from src.models import feature_cache as cache, prithvi  # noqa: E402
 
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
-CACHE_ROOT = os.path.join(RESULTS_ROOT, "m4a", "prithvi_cache")
+CACHE_ROOT = cache.ROOT
 
 
 # --------------------------------------------------------------------------
@@ -158,19 +156,15 @@ def cmd_extract():
     print(f"estimated cache size: {per_chip/2**20:.1f} MB/chip x "
           f"{len(primary)} = {total/2**30:.2f} GB (fp16)")
 
-    feat_dir = os.path.join(CACHE_ROOT, "features")
-    os.makedirs(feat_dir, exist_ok=True)
-    meta = {
-        "model_id": prithvi.MODEL_ID,
-        "backbone": prithvi.BACKBONE_NAME,
-        "checkpoint": prithvi.CHECKPOINT_FILE,
-        "selected_layers": prithvi.SELECTED_LAYERS,
-        "input_band_order": prithvi.BAND_ORDER,
-        "preprocessing_version": prithvi.preprocessing_version(),
-        "feature_dtype": "float16",
-        "num_frames": 1,
-        "n_events": int(len(primary)),
-    }
+    meta = cache.identity()
+    if (len(primary) != meta["n_events"] or not primary.image_id.is_unique
+            or not primary.event_id.is_unique):
+        raise ValueError("Expected one image per wildfire for the complete primary cohort")
+    meta["encoder_sha256"] = cache.model_digest(model)
+    if CACHE_ROOT.exists():
+        raise FileExistsError("Choose a fresh PRITHVI_WF_RUN. Never mix feature extractions.")
+    feat_dir = CACHE_ROOT / "features"
+    feat_dir.mkdir(parents=True, exist_ok=False)
     rows = []
     t_start = time.time()
     for i, (_, r) in enumerate(primary.iterrows()):
@@ -186,10 +180,14 @@ def cmd_extract():
                             for li in prithvi.SELECTED_LAYERS], axis=0)
         # stacked: (4, 1024, H', W') fp16
         fpath = os.path.join(feat_dir, f"{image_id}.npy")
-        np.save(fpath, stacked)
+        cache.validate_array(stacked)
+        np.save(fpath, stacked, allow_pickle=False)
         h, w = stacked.shape[2], stacked.shape[3]
         rows.append({
             "image_id": image_id, "event_id": r["event_id"],
+            "image_sha256": cache.digest(mp),
+            "mask_sha256": cache.digest(mp.replace("_merged.tif", ".mask.tif")),
+            "feature_sha256": cache.digest(fpath),
             "token_grid_shape": [h, w],
             "feature_shape": list(stacked.shape),
             "feature_dtype": "float16",
@@ -198,11 +196,9 @@ def cmd_extract():
             print(f"  cached {i+1}/{len(primary)}  "
                   f"({(time.time()-t_start)/60:.1f} min elapsed)")
 
-    with open(os.path.join(CACHE_ROOT, "m4a_cache_metadata.json"), "w",
-              encoding="utf-8") as fh:
-        json.dump(meta, fh, indent=2)
-    pd.DataFrame(rows).to_csv(os.path.join(CACHE_ROOT, "m4a_cache_index.csv"),
-                              index=False)
+    pd.DataFrame(rows).to_csv(CACHE_ROOT / cache.INDEX, index=False)
+    meta["index_sha256"] = cache.digest(CACHE_ROOT / cache.INDEX)
+    cache.write_json(CACHE_ROOT / cache.META, meta)  # completion marker, written last
     print(f"extract: cached {len(rows)} events in {feat_dir}")
     print(f"total wall-clock: {(time.time()-t_start)/60:.1f} min")
 
@@ -216,13 +212,16 @@ def cmd_sanity(n=4):
     attrs = pd.read_csv(os.path.join(METADATA_ROOT, "event_attributes.csv"))
     primary = attrs[attrs["incid_type"] == "Wildfire"]
     img_split = dict(zip(primary["image_id"], primary["split"]))
-    feat_dir = os.path.join(CACHE_ROOT, "features")
+    if not 4 <= n <= len(primary):
+        raise ValueError("Sanity requires 4 to 576 distinct chips")
+    (CACHE_ROOT / cache.CHECK).unlink(missing_ok=True)
+    index = cache.read_index(CACHE_ROOT, model=model)
 
     sample = primary.sample(n=n, random_state=0)
     max_abs_diff = 0.0
     for _, r in sample.iterrows():
         image_id = r["image_id"]
-        cached = np.load(os.path.join(feat_dir, f"{image_id}.npy"))  # fp16
+        cached = cache.read_array(CACHE_ROOT, index, image_id)
         mp = os.path.join(HLS_BURN_SCARS_DIR, img_split[image_id],
                           image_id + "_merged.tif")
         img, _ = prithvi.load_chip_bands_and_mask(mp)
@@ -232,11 +231,20 @@ def cmd_sanity(n=4):
             feats = prithvi.extract_layer_features(model, x)
         fresh = np.stack([feats[li][0].cpu().numpy().astype(np.float32)
                           for li in prithvi.SELECTED_LAYERS], axis=0)
-        assert cached.shape == fresh.shape, (cached.shape, fresh.shape)
-        assert np.isfinite(cached).all(), "cached has non-finite values"
+        cache.validate_array(cached)
+        if not np.isfinite(fresh).all():
+            raise ValueError(f"Non-finite re-extraction for {image_id}")
+        # A shape-only check cannot detect a channel/spatial permutation.
+        np.testing.assert_allclose(cached.astype(np.float32), fresh,
+                                   rtol=1e-3, atol=1e-5, err_msg=image_id)
         d = float(np.max(np.abs(cached.astype(np.float32) - fresh)))
         max_abs_diff = max(max_abs_diff, d)
         print(f"  {image_id[:40]} shape={cached.shape} max_abs_diff={d:.4e}")
+    cache.write_json(CACHE_ROOT / cache.CHECK, {
+        "metadata_sha256": cache.digest(CACHE_ROOT / cache.META),
+        "n": n, "images": sample.image_id.tolist(), "max_abs_error": max_abs_diff,
+        "rtol": 1e-3, "atol": 1e-5,
+    })
     print(f"sanity: PASS (max abs diff {max_abs_diff:.4e}, fp16 rounding-level)")
 
 

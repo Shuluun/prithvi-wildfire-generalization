@@ -25,7 +25,8 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from src.data.paths import HLS_BURN_SCARS_DIR, METADATA_ROOT, RESULTS_ROOT  # noqa: E402
+from src.data.paths import HLS_BURN_SCARS_DIR, METADATA_ROOT, RUN_ROOT as RESULTS_ROOT  # noqa: E402
+from src.models import feature_cache  # noqa: E402
 from src.data.splits import SPLITS_DIR  # noqa: E402
 from src.evaluation.bootstrap import summarize_events  # noqa: E402
 from src.evaluation.metrics import per_chip_metrics, select_threshold  # noqa: E402
@@ -35,7 +36,7 @@ SEED = 42
 CAP = 2048
 THRESHOLD_GRID = np.linspace(0.01, 0.99, 99)
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
-CACHE_FEAT = os.path.join(RESULTS_ROOT, "m4a", "prithvi_cache", "features")
+
 OUT_ROOT = os.path.join(RESULTS_ROOT, "m4_5_layers")
 
 METRIC_COLS = ["iou", "dice", "precision", "recall", "auprc", "auroc"]
@@ -77,7 +78,7 @@ def make_load_features(layer):
     idx = LAYER_TO_IDX[layer]
 
     def load_features(image_id):
-        a = np.load(os.path.join(CACHE_FEAT, f"{image_id}.npy"))  # (4,1024,32,32)
+        a = feature_cache.load_features(image_id)  # (4,1024,32,32)
         a = a[idx].astype(np.float32)[None]  # (1,1024,32,32)
         return torch.from_numpy(a).to(DEVICE)
     return load_features

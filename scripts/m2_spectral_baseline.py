@@ -35,7 +35,7 @@ import pandas as pd
 from sklearn.ensemble import RandomForestClassifier
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from src.data.paths import HLS_BURN_SCARS_DIR, METADATA_ROOT, RESULTS_ROOT  # noqa: E402
+from src.data.paths import HLS_BURN_SCARS_DIR, METADATA_ROOT, RUN_ID, RUN_ROOT as RESULTS_ROOT  # noqa: E402
 from src.data.splits import SPLITS_DIR  # noqa: E402
 from src.evaluation.bootstrap import summarize_events  # noqa: E402
 from src.evaluation.metrics import per_chip_metrics, select_threshold  # noqa: E402
@@ -203,6 +203,7 @@ def run_protocol(protocol, cap=CAP_DEFAULT, n_estimators=N_ESTIMATORS_DEFAULT):
                  "iou", "dice", "precision", "recall", "auprc", "auroc",
                  "true_burn_fraction", "pred_burn_fraction", "n_valid"]
     oof = oof[col_order].sort_values("event_id").reset_index(drop=True)
+    oof["run_id"] = RUN_ID
     oof.to_csv(os.path.join(out_dir, "m2_event_oof_predictions.csv"),
                index=False)
     folds.to_csv(os.path.join(out_dir, "m2_fold_summary.csv"), index=False)

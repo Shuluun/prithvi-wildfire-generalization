@@ -1,3 +1,7 @@
+> **Archived, superseded.** The feature-layout and cache provenance issues invalidate the
+> numerical comparison below. Do not quote its results or conclusions.
+> See the [current status and rerun protocol](../README.md).
+
 # Research Summary — Cross-Event Wildfire Burn-Scar Segmentation with Frozen Prithvi-EO-2.0
 
 **Date:** 2026-09-02

@@ -1,3 +1,7 @@
+> **Archived, superseded.** The feature-layout and cache provenance issues invalidate the
+> numerical comparison below. Do not quote its results or conclusions.
+> See the [current status and rerun protocol](../README.md).
+
 # Abstract
 
 Cross-event generalization is the deployment-critical question for wildfire burn-scar

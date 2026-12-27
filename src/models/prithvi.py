@@ -9,6 +9,7 @@ Band order (== the HLS stack already validated in M2, ``src/features/spectral.py
 BLUE (B02), GREEN (B03), RED (B04), NIR_NARROW (B8A), SWIR_1 (B11), SWIR_2 (B12).
 """
 import hashlib
+from math import isqrt
 
 import numpy as np
 import rasterio
@@ -117,8 +118,10 @@ def extract_layer_features(model, x):
     for li in SELECTED_LAYERS:
         f = feats[li][:, 1:, :]  # drop CLS token
         b, n, c = f.shape
-        h = w = int(round(n ** 0.5))
-        if h * w != n:
+        h = w = isqrt(n)
+        if n == 0 or h * w != n:
             raise ValueError(f"layer {li}: {n} tokens is not a square grid")
-        out[li] = f.reshape(b, c, h, w).contiguous()
+        # f[b, row * w + col, channel] belongs at [b, channel, row, col].
+        # Reshaping BNC directly to BCHW mixes channel and spatial indices.
+        out[li] = f.transpose(1, 2).reshape(b, c, h, w).contiguous()
     return out

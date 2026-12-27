@@ -16,9 +16,10 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import average_precision_score, roc_auc_score
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from src.data.paths import HLS_BURN_SCARS_DIR, METADATA_ROOT, RESULTS_ROOT  # noqa: E402
+from src.data.paths import HLS_BURN_SCARS_DIR, METADATA_ROOT, RUN_ROOT as RESULTS_ROOT  # noqa: E402
+from src.models import feature_cache  # noqa: E402
 
-FEAT_DIR = os.path.join(RESULTS_ROOT, "m4a", "prithvi_cache", "features")
+
 
 
 def block_labels(mask):
@@ -39,7 +40,7 @@ def main():
 
     X, Y = [], []
     for image_id in list(primary["image_id"])[:8]:
-        a = np.load(os.path.join(FEAT_DIR, f"{image_id}.npy")).astype(np.float32)
+        a = feature_cache.load_features(image_id).astype(np.float32)
         a = a.reshape(4096, 32, 32)  # (C, 32, 32)
         mp = os.path.join(HLS_BURN_SCARS_DIR, split[image_id],
                           image_id + "_merged.tif")
@@ -63,7 +64,7 @@ def main():
     print(f"in-sample  AUROC={auc:.4f}  AUPRC={apr:.4f}")
 
     # a held-out chip for a fairer read
-    a = np.load(os.path.join(FEAT_DIR, f"{primary['image_id'].iloc[9]}.npy")).astype(np.float32).reshape(4096, 32, 32)
+    a = feature_cache.load_features(primary['image_id'].iloc[9]).astype(np.float32).reshape(4096, 32, 32)
     mp = os.path.join(HLS_BURN_SCARS_DIR, split[primary['image_id'].iloc[9]],
                       primary['image_id'].iloc[9] + "_merged.tif")
     with rasterio.open(mp.replace("_merged.tif", ".mask.tif")) as ds:
