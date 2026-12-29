@@ -135,7 +135,9 @@ def predict_test(clf, test_rows, img_split, threshold, out_pred_dir):
         m = per_chip_metrics(yv, proba, threshold)
         oof_rows.append({"event_id": event_id, "image_id": image_id, **m})
         if out_pred_dir is not None:
-            pred = (proba >= threshold).astype(np.uint8)
+            # per_chip_metrics promotes fp32 scores to float64. Use that same
+            # comparison for saved maps, including scores right at the cutoff.
+            pred = (proba.astype(np.float64) >= threshold).astype(np.uint8)
             np.save(os.path.join(out_pred_dir, f"{event_id}.npy"), pred)
     return oof_rows
 

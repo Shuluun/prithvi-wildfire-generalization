@@ -1,14 +1,13 @@
 """M6 final figure set for the wildfire cross-event representation study.
 
-Reads only COMMITTED results (results/m5_compare/*.csv, the per-event OOF CSVs,
-and per-event prediction maps) and produces the six figures requested for the
-README / research note. No training, no new model results.
+Reads the comparison CSVs, local HLS images and masks, and the matching
+out-of-fold prediction maps from the same run. No training.
 
   fig1  study design / evaluation schematic
   fig2  five-model primary performance (event-level distributions + mean/CI)
   fig3  paired decoder-vs-spectral (scatter + per-event delta)
   fig4  performance vs burned fraction
-  fig5  representative qualitative cases (not cherry-picked)
+  fig5  diagnostic examples selected by event rank
   fig6  diagnostic summary: linear -> MLP -> spatial decoder
 
 Usage (from repo root):  python scripts/m6_make_figures.py
@@ -35,11 +34,11 @@ CMP = os.path.join(RESULTS_ROOT, "m5_compare")
 # Prithvi readouts = warm hues. Colors chosen for pairwise distinctness + direct
 # labels (color is never the sole encoding).
 MODELS = {
-    "rf":        ("spectral RF",      "#2c7fb8"),
-    "spectral":  ("spectral CNN",     "#2ca25f"),
-    "linear":    ("Prithvi linear",   "#e6ab02"),
-    "mlp":       ("Prithvi MLP",      "#d95f02"),
-    "decoder":   ("Prithvi decoder",  "#e7298a"),
+    "rf":        ("Spectral RF",      "#396790"),
+    "spectral":  ("Spectral CNN",     "#00867E"),
+    "linear":    ("Prithvi linear",   "#DEA225"),
+    "mlp":       ("Prithvi MLP",      "#CF632D"),
+    "decoder":   ("Prithvi decoder",  "#AB3865"),
 }
 ORDER = ["rf", "spectral", "linear", "mlp", "decoder"]
 MUTED = "#636363"
@@ -61,6 +60,7 @@ def load_attrs():
 
 def _style_ax(ax):
     ax.spines[["top", "right"]].set_visible(False)
+    ax.set_axisbelow(True)
     ax.tick_params(color=MUTED)
     ax.grid(color=MUTED, alpha=0.18, lw=0.5, axis="y")
 
@@ -75,42 +75,36 @@ def _save(fig, name):
 # ----------------------------------------------------------------------------
 # Figure 1 — study design schematic
 # ----------------------------------------------------------------------------
-def fig1_study_design():
-    fig, ax = plt.subplots(figsize=(10, 5.4))
-    ax.set_xlim(0, 10)
-    ax.set_ylim(0, 6)
+def fig1_study_design(n_events):
+    fig, ax = plt.subplots(figsize=(12, 3.7))
+    ax.set_xlim(0, 12)
+    ax.set_ylim(0, 3.7)
     ax.axis("off")
 
-    boxes = [
-        (0.35, 4.4, 2.4, 1.0, "HLS BurnScars\n512×512 chips", "#e3e3e3"),
-        (0.35, 2.6, 2.4, 1.0, "MTBS event\nreconstruction", "#e3e3e3"),
-        (3.15, 3.5, 2.4, 1.0, "576 matched\nWildfire events", "#deebf7"),
-        (6.05, 3.5, 2.9, 1.0, "shared event-disjoint\n5-fold CV (seed 42)", "#deebf7"),
-        (9.15, 3.5, 0.001, 0.001, "", "#ffffff"),  # placeholder (unused)
-    ]
-    # two downstream branches
-    branch_spectral = (6.05, 4.6, 3.6, 1.0, "spectral models\nRF  ·  CNN", "#ccece6")
-    branch_prithvi = (6.05, 2.4, 3.6, 1.0, "frozen-Prithvi models\nlinear · MLP · decoder", "#fdd0a2")
-    boxes = boxes[:4] + [branch_spectral, branch_prithvi]
-
-    for x, y, w, h, text, fc in boxes:
-        ax.add_patch(FancyBboxPatch((x, y), w, h, boxstyle="round,pad=0.05,rounding_size=0.12",
-                                    linewidth=1.1, edgecolor="#4d4d4d", facecolor=fc))
-        ax.text(x + w / 2, y + h / 2, text, ha="center", va="center", fontsize=8.4)
+    def box(x, y, w, title, detail, fc="#EDF2F6"):
+        ax.add_patch(FancyBboxPatch((x, y - 0.55), w, 1.1,
+                                    boxstyle="round,pad=0.02,rounding_size=0.12",
+                                    edgecolor="none", facecolor=fc))
+        ax.text(x + w / 2, y + 0.17, title, ha="center", va="center",
+                fontsize=10, weight="bold", color="#183349")
+        ax.text(x + w / 2, y - 0.17, detail, ha="center", va="center",
+                fontsize=9, color="#253F52")
 
     def arrow(x0, y0, x1, y1):
         ax.add_patch(FancyArrowPatch((x0, y0), (x1, y1), arrowstyle="-|>",
                                      mutation_scale=13, lw=1.3, color="#4d4d4d"))
 
-    arrow(1.55, 4.4, 1.55, 3.6)                 # chips -> reconstruction
-    arrow(2.75, 3.1, 3.15, 3.85)                # reconstruction -> events
-    arrow(4.35, 4.0, 6.05, 4.0)                 # events -> shared folds
-    arrow(7.5, 4.5, 7.5, 4.0)                   # folds -> spectral branch
-    arrow(7.5, 3.5, 7.5, 3.4)                   # folds -> prithvi branch
-    ax.text(1.55, 4.62, "geometry + time\n+ MTBS overlap", ha="center", fontsize=7.3,
-            color=MUTED)
-    ax.text(5.4, 2.0, "1 OOF prediction per event per model → paired event-level comparison",
-            ha="center", fontsize=8.6, style="italic")
+    box(0.05, 2.05, 2.15, "HLS BurnScars", "512 × 512 pixels")
+    box(2.65, 2.05, 2.35, f"{n_events} wildfires", "Matched to MTBS")
+    box(5.45, 2.05, 2.55, "Five shared folds", "Split by event, seed 42")
+    box(8.85, 2.8, 3.1, "Spectral features", "Random forest and CNN", "#DBF2EC")
+    box(8.85, 1.3, 3.1, "Frozen Prithvi features", "Linear, MLP and decoder", "#FDEAD8")
+    arrow(2.2, 2.05, 2.65, 2.05)
+    arrow(5, 2.05, 5.45, 2.05)
+    for y in (2.8, 1.3):
+        arrow(8, 2.05, 8.85, y)
+    ax.text(6, 0.17, "Each model predicts each held-out event once. Scores are paired by event.",
+            ha="center", fontsize=10, color="#253F52")
     return _save(fig, "fig1_study_design.png")
 
 
@@ -143,14 +137,16 @@ def fig2_performance(matrix):
                                      np.array(his) - np.array(means)],
                     fmt="o", color="black", ms=5, lw=1.4, capsize=3, zorder=3)
         ax.set_xticks(xs)
-        ax.set_xticklabels([MODELS[k][0] for k in ORDER], rotation=15, ha="right", fontsize=8)
-        ax.set_ylabel(f"event-level {metric.upper()}")
-        ax.set_ylim(0, 1.02)
+        ax.set_xticklabels([MODELS[k][0].replace(" ", "\n") for k in ORDER], fontsize=9)
+        ax.set_ylim(-0.02, 1.02)
         _style_ax(ax)
-    axes[0].set_title("burned IoU  (dots = events, ● = mean ± 95% bootstrap CI)")
-    axes[1].set_title("AUROC  (dots = events, ● = mean ± 95% bootstrap CI)")
-    fig.suptitle("Five-model primary comparison (576 events, event-disjoint K5)")
-    fig.tight_layout()
+    axes[0].set_title("Burned-area IoU")
+    axes[1].set_title("AUROC")
+    fig.suptitle(f"Out-of-fold performance on {len(matrix)} wildfires")
+    fig.text(0.5, 0.025, "Colored dots show events. Boxes show the middle 50% and median. "
+             "Black dots and bars show means and 95% bootstrap intervals.",
+             ha="center", fontsize=9, color=MUTED)
+    fig.tight_layout(rect=(0, 0.06, 1, 1))
     return _save(fig, "fig2_performance.png")
 
 
@@ -168,8 +164,7 @@ def fig3_paired(matrix):
     ax.set_xlabel("spectral CNN event IoU")
     ax.set_ylabel("Prithvi decoder event IoU")
     ax.set_xlim(lim); ax.set_ylim(lim)
-    ax.text(0.04, 0.95, f"{int((d > s).sum())}/{len(d)} events above diagonal",
-            transform=ax.transAxes, va="top", fontsize=8, color=MUTED)
+    ax.set_title(f"Decoder IoU higher in {(d > s).sum()} of {len(d)} events", fontsize=11)
     _style_ax(ax)
 
     delta = (d - s).to_numpy()
@@ -178,13 +173,12 @@ def fig3_paired(matrix):
     ax.axvline(0, color="black", lw=1.0)
     ax.axvline(delta.mean(), color="#d7191c", lw=1.3, ls="--")
     lo, hi = bootstrap_ci(delta, seed=42)
-    ax.text(0.97, 0.95,
-            f"mean = {delta.mean():+.3f}\n95% CI = [{lo:+.3f}, {hi:+.3f}]",
-            transform=ax.transAxes, ha="right", va="top", fontsize=8.5)
+    ax.set_title(f"Mean Δ = {delta.mean():+.3f}   ·   95% CI [{lo:+.3f}, {hi:+.3f}]",
+                 fontsize=11)
     ax.set_xlabel("Δ event IoU (decoder − spectral CNN)")
     ax.set_ylabel("events")
     _style_ax(ax)
-    fig.suptitle("Paired per-event comparison: matched spatial decoders, input representation differs")
+    fig.suptitle("Paired event IoU for the Prithvi decoder and spectral CNN")
     fig.tight_layout()
     return _save(fig, "fig3_paired_decoder_vs_spectral.png")
 
@@ -195,7 +189,7 @@ def fig3_paired(matrix):
 def fig4_burnfraction(matrix):
     burn = pd.read_csv(os.path.join(CMP, "m5_burnfraction.csv"))
     bins = ["<0.01", "0.01-0.05", "0.05-0.20", ">=0.20"]
-    n_by_bin = {"<0.01": 1, "0.01-0.05": 283, "0.05-0.20": 179, ">=0.20": 113}
+    burn = burn.set_index("burn_bin").reindex(bins)
 
     fig, axes = plt.subplots(1, 2, figsize=(12, 4.4))
 
@@ -204,15 +198,17 @@ def fig4_burnfraction(matrix):
     x = np.arange(len(bins))
     w = 0.16
     for i, key in enumerate(ORDER):
-        col = "rf_iou" if key == "rf" else f"{key}_iou"
-        vals = [burn.loc[burn["burn_bin"] == b, col].iloc[0] for b in bins]
+        vals = burn[f"{key}_iou"]
         ax.bar(x + (i - 2) * w, vals, w, color=MODELS[key][1],
                alpha=0.85, label=MODELS[key][0])
     ax.set_xticks(x)
-    ax.set_xticklabels([f"{b}\n(n={n_by_bin[b]})" for b in bins], fontsize=8)
+    ax.set_xticklabels([f"{b}\n(n={int(n)})" for b, n in burn["n"].fillna(0).items()],
+                       fontsize=9)
     ax.set_ylabel("mean event IoU")
-    ax.set_title("mean IoU by burned-fraction bin")
-    ax.legend(fontsize=7.5, frameon=False, loc="upper left")
+    ax.set_ylim(0, 1.02)
+    ax.set_title("Mean IoU by burned fraction")
+    handles, labels = ax.get_legend_handles_labels()
+    fig.legend(handles, labels, fontsize=9, frameon=False, loc="lower center", ncol=5)
     _style_ax(ax)
 
     # right: per-event scatter, spectral CNN vs decoder, log-x
@@ -225,16 +221,15 @@ def fig4_burnfraction(matrix):
     ax.set_xscale("log")
     ax.set_xlabel("true burned fraction (log)")
     ax.set_ylabel("event IoU")
-    ax.set_title("per-event IoU vs burned fraction")
-    ax.legend(fontsize=7.5, frameon=False, loc="upper left")
+    ax.set_ylim(-0.02, 1.02)
+    ax.set_title("Spectral CNN and Prithvi decoder by event")
     _style_ax(ax)
-    fig.suptitle("Low-burn events are hard, and the models differ most there")
-    fig.tight_layout()
+    fig.tight_layout(rect=(0, 0.08, 1, 1))
     return _save(fig, "fig4_burn_fraction.png")
 
 
 # ----------------------------------------------------------------------------
-# Figure 5 — representative qualitative cases
+# Figure 5 — diagnostic cases from the out-of-fold results
 # ----------------------------------------------------------------------------
 def _load_rgb_mask(image_id, split_dir):
     mp = os.path.join(HLS_BURN_SCARS_DIR, split_dir, image_id + "_merged.tif")
@@ -263,25 +258,24 @@ def _load_pred(pred_dir, event_id, mask):
     return pred
 
 
-def _pick_case(matrix, mode):
-    s = matrix["iou_spectral"].astype(float)
-    d = matrix["iou_decoder"].astype(float)
-    bf = matrix["true_burn_fraction"].astype(float)
-    if mode == "spectral_wins":
-        m = matrix[(s > 0.5) & (d < 0.15)].copy()
-        m = m.sort_values("iou_spectral", ascending=False)
-    elif mode == "both_hard":
-        m = matrix[(bf > 0) & (s < 0.2) & (d < 0.2)].copy()
-        m = m.sort_values("true_burn_fraction")
-    elif mode == "prithvi_wins":
-        m = matrix[(d - s > 0.1) & (d > 0.3)].copy()
-        m = m.sort_values("iou_decoder", ascending=False)
-    elif mode == "small_burn":
-        m = matrix[(bf < 0.05)].copy()
-        m = m.sort_values("iou_decoder")
-    else:
-        raise ValueError(mode)
-    return m.iloc[0]
+def _diagnostic_cases(matrix):
+    """Pick the nearest unused event to each target rank, breaking ties by ID."""
+    s, d = matrix["iou_spectral"], matrix["iou_decoder"]
+    m = matrix.assign(delta=d - s, mean_iou=(d + s) / 2)
+    rules = [
+        ("ΔIoU", "delta", 0.10),
+        ("ΔIoU", "delta", 0.90),
+        ("Mean of both IoUs", "mean_iou", 0.10),
+        ("Burned fraction", "true_burn_fraction", 0.10),
+    ]
+    selected = set()
+    for label, col, quantile in rules:
+        ranked = m.dropna(subset=[col]).sort_values([col, "event_id"])
+        distance = np.abs(np.arange(len(ranked)) - quantile * (len(ranked) - 1))
+        candidates = ranked.assign(distance=distance).sort_values(["distance", "event_id"])
+        row = candidates[~candidates["event_id"].isin(selected)].iloc[0]
+        selected.add(row["event_id"])
+        yield f"{label} · P{100 * quantile:.0f}", row
 
 
 def fig5_qualitative(matrix, attrs):
@@ -289,41 +283,42 @@ def fig5_qualitative(matrix, attrs):
     pred_spectral = os.path.join(RESULTS_ROOT, "m5_spectral_cnn", "preds")
     pred_decoder = os.path.join(RESULTS_ROOT, "m5b_spatial_decoder", "preds")
 
-    cases = [
-        ("spectral ≫ Prithvi", "spectral_wins"),
-        ("both difficult", "both_hard"),
-        ("rare Prithvi-favorable", "prithvi_wins"),
-        ("small-burn failure", "small_burn"),
-    ]
-    ncol = 4  # RGB, GT, spectral CNN, Prithvi decoder
-    fig, axes = plt.subplots(len(cases), ncol, figsize=(ncol * 1.9, len(cases) * 1.9))
-    col_titles = ["RGB", "ground truth", "spectral CNN", "Prithvi decoder"]
-
-    for ri, (label, mode) in enumerate(cases):
-        row = _pick_case(matrix, mode)
+    cases = list(_diagnostic_cases(matrix))
+    fig, axes = plt.subplots(len(cases), 5, figsize=(11, 9.7),
+                             gridspec_kw={"width_ratios": [1.32, 1, 1, 1, 1]})
+    fig.subplots_adjust(left=0.02, right=0.98, bottom=0.085, top=0.89,
+                        wspace=0.04, hspace=0.06)
+    for ri, (label, row) in enumerate(cases):
         event_id, image_id = row["event_id"], row["image_id"]
         disp, mask = _load_rgb_mask(image_id, img_split[image_id])
         p_sp = _load_pred(pred_spectral, event_id, mask)
         p_dc = _load_pred(pred_decoder, event_id, mask)
         panels = [disp, _mask_rgb(mask), _mask_rgb(p_sp), _mask_rgb(p_dc)]
-        for ci, im in enumerate(panels):
+        info = axes[ri, 0]
+        info.set_axis_off()
+        info.text(0, 0.8, label, weight="bold", fontsize=10, color="#183349")
+        info.text(0, 0.66, event_id, fontsize=8, color=MUTED)
+        info.text(0, 0.49, f"Burned area  {row['true_burn_fraction']:.1%}", fontsize=9)
+        for y, model in [(0.32, "spectral"), (0.18, "decoder")]:
+            name, color = MODELS[model]
+            info.text(0, y, f"{name}  {row['iou_' + model]:.3f}", color=color, fontsize=9)
+        for ci, im in enumerate(panels, 1):
             ax = axes[ri, ci]
-            ax.imshow(im)
+            ax.imshow(im, interpolation="nearest")
             ax.set_axis_off()
-        axes[ri, 0].set_title(
-            f"{label}\nIoU spec={row['iou_spectral']:.2f} / dec={row['iou_decoder']:.2f}\n"
-            f"burn={row['true_burn_fraction']:.3f}",
-            fontsize=7.4, loc="left")
-        if ri == 0:
-            for ci, t in enumerate(col_titles):
-                axes[ri, ci].set_title(t, fontsize=8.5)
-    fig.suptitle("Representative cases (selected by criterion, not hand-picked for quality)")
-    fig.tight_layout()
+    for ax, title in zip(axes[0], ["Selection and IoU", "RGB", "Reference mask",
+                                  "Spectral CNN", "Prithvi decoder"]):
+        ax.set_title(title, fontsize=10, pad=9)
+    fig.suptitle("Diagnostic examples from held-out wildfire events", y=0.975, fontsize=14)
+    fig.text(0.5, 0.048, "Rows use the nearest unused event to each target percentile. "
+             "ΔIoU = Prithvi decoder − spectral CNN.", ha="center", fontsize=9)
+    fig.text(0.5, 0.025, "Red = burned     ·     Gray = unburned     ·     Black = excluded",
+             ha="center", fontsize=9, color=MUTED)
     return _save(fig, "fig5_qualitative_cases.png")
 
 
 # ----------------------------------------------------------------------------
-# Figure 6 — diagnostic: linear -> MLP -> decoder does not recover transfer
+# Figure 6 — diagnostic comparison of readouts
 # ----------------------------------------------------------------------------
 def fig6_diagnostic(matrix):
     keys = ["linear", "mlp", "decoder", "spectral"]
@@ -343,16 +338,15 @@ def fig6_diagnostic(matrix):
         ax.errorbar(xs, means, yerr=[np.array(means) - np.array(los),
                                      np.array(his) - np.array(means)],
                     fmt="none", ecolor="black", lw=1.2, capsize=4)
-        for x, m in zip(xs, means):
-            ax.text(x, m + 0.02, f"{m:.3f}", ha="center", fontsize=8)
+        for x, m, hi in zip(xs, means, his):
+            ax.text(x, hi + 0.025, f"{m:.3f}", ha="center", fontsize=9)
         ax.set_xticks(xs)
-        ax.set_xticklabels([MODELS[k][0] for k in keys], rotation=15, ha="right", fontsize=8)
-        ax.set_ylabel(f"event-level {metric.upper()}")
-        ax.set_ylim(0, 1.05 if metric == "auroc" else 0.62)
+        ax.set_xticklabels([MODELS[k][0].replace(" ", "\n") for k in keys], fontsize=9)
+        ax.set_ylim(0, 1.12)
         _style_ax(ax)
-    axes[0].set_title("IoU: readout capacity leaves it flat")
-    axes[1].set_title("AUROC: MLP helps ranking, decoder does not localize")
-    fig.suptitle("Additional readout capacity does not recover RF-level generalization")
+    axes[0].set_title("Burned-area IoU")
+    axes[1].set_title("AUROC")
+    fig.suptitle("Mean event scores with 95% bootstrap intervals")
     fig.tight_layout()
     return _save(fig, "fig6_diagnostic_readout.png")
 
@@ -362,7 +356,7 @@ def main():
     matrix = load_matrix()
     attrs = load_attrs()
     figs = [
-        fig1_study_design(),
+        fig1_study_design(len(matrix)),
         fig2_performance(matrix),
         fig3_paired(matrix),
         fig4_burnfraction(matrix),

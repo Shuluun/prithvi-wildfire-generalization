@@ -1,8 +1,8 @@
 """M5b — lightweight SPATIAL decoder on frozen Prithvi features.
 
 Hypothesis test (M5 gate B): does adding LOCAL SPATIAL CONTEXT (3x3 convs +
-progressive bilinear upsampling) over the frozen layers [5,11,17,23] recover a
-cross-event burn-scar direction that the pointwise readouts could not?
+progressive bilinear upsampling) over the frozen layers [5,11,17,23] improve
+held-out burn-scar segmentation relative to the pointwise readouts?
 
 Model: per-layer 1x1 1024->64 -> concat 256 -> Conv3x3 256->128 (GELU) ->
 Conv3x3 128->64 (GELU) -> progressive bilinear 2x upsampling with small 3x3
@@ -31,7 +31,7 @@ OUT_ROOT = os.path.join(RESULTS_ROOT, "m5b_spatial_decoder")
 
 ARCH_DESC = ("per-layer 1x1 1024->64 -> concat 256 -> Conv3x3 256->128 GELU -> "
              "Conv3x3 128->64 GELU -> bilinear x2 (x4) w/ 3x3 refine (64->32->16->8) "
-             "-> 1x1 logit; ~0.66M params")
+             "-> 3x3 logit; ~0.66M params")
 
 
 def build_model():

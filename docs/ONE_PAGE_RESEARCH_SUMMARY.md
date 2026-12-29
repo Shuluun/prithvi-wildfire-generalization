@@ -1,70 +1,29 @@
-# One-Page Research Summary
+# Wildfire burn-scar segmentation across events
 
-## Question
+**Question.** How well do frozen Prithvi features predict burned pixels in a held-out fire?
 
-Do **frozen Prithvi-EO-2.0-300M representations** transfer better than **conventional
-spectral features** for burned-area segmentation on **entirely unseen wildfire events**?
+**Finding.** The Prithvi pointwise MLP had the highest mean burned-area IoU (0.720) across 576 held-out wildfire events. The spectral CNN averaged 0.577 and the spectral random forest averaged 0.564.
 
-**Short answer: no, not under the readouts we tested.** Frozen Prithvi transferred poorly
-(event IoU ≈ 0.13–0.16); conventional spectral features remained far more transferable
-(event IoU ≈ 0.56–0.58) under an identical event-disjoint evaluation.
+| Model | IoU [95% CI] | Dice | AUPRC | AUROC |
+| --- | ---: | ---: | ---: | ---: |
+| Spectral random forest | 0.564 [0.543, 0.584] | 0.682 | 0.770 | 0.930 |
+| Spectral CNN | 0.577 [0.554, 0.601] | 0.679 | 0.796 | 0.935 |
+| Prithvi linear probe | 0.699 [0.682, 0.715] | 0.802 | 0.923 | 0.988 |
+| Prithvi pointwise MLP | 0.720 [0.704, 0.737] | 0.817 | 0.928 | 0.988 |
+| Prithvi spatial decoder | 0.683 [0.665, 0.701] | 0.786 | 0.903 | 0.983 |
 
-## Method
+The paired difference between the Prithvi pointwise MLP and the spectral CNN was **+0.143 [+0.126, +0.161]** in mean event IoU. The Prithvi pointwise MLP scored higher on 451 of 576 fires. Brackets give 95% percentile intervals from 10,000 event bootstrap resamples.
 
-- **576 MTBS-linked wildfire events** (CONUS 2018–2021, one post-fire HLS scene each),
-  reconstructed by matching chip geometry to MTBS fire perimeters.
-- **Shared, deterministic event-disjoint 5-fold CV** (seed 42) — every model trained and
-  tested on the *same* folds; no pixel-level splitting; one out-of-fold prediction per event.
-- **Five models**, all under an identical supervision protocol (≤2048 px/chip, BCE, AdamW,
-  inner-val Dice threshold):
+**Design.** Each fire has one post-fire HLS chip. Training uses at most 2,048 valid
+pixels per chip. Each fold reserves 93 validation events for threshold selection and
+115 or 116 separate events for testing. Event scores give equal weight to small and
+large fires.
 
-  | # | Model | Input | Trainable params |
-  |---|---|---|---|
-  | 1 | Spectral RF | 8 spectral features (6 bands + NDVI + NBR) | — |
-  | 2 | Spectral CNN | 8 spectral channels | 523,809 |
-  | 3 | Prithvi linear | frozen 4096-d features | 4,097 |
-  | 4 | Prithvi pointwise MLP | frozen 4096-d features | 1,065,345 |
-  | 5 | Prithvi spatial decoder | frozen 4×1024-d features | 655,553 |
+**Interpretation.** Even a linear projection of aligned features achieved 0.699
+IoU. The comparison covers one frozen checkpoint and three readouts. It does not
+determine which architectural difference explains the observed gaps.
 
-- **Statistics:** event-level metrics, bootstrap 95% CIs (10,000 resamples), paired deltas.
+The folds separate fire identities. Of 109 pairs of overlapping chip footprints, 81 fall in different folds. Results describe transfer to held-out events in this sample. Performance in geographically separate regions and later years remains untested.
 
-## Key result
-
-| Model | IoU | Dice | AUROC |
-|---|---|---|---|
-| Spectral RF | 0.564 | 0.682 | 0.930 |
-| Spectral CNN | 0.577 | 0.679 | 0.935 |
-| Prithvi decoder | 0.155 | 0.233 | 0.578 |
-| Prithvi MLP | 0.129 | 0.218 | 0.652 |
-| Prithvi linear | 0.131 | 0.197 | 0.578 |
-
-The decisive control feeds the **same spatial decoder** either frozen Prithvi features or
-the 8 spectral channels. **Decoder − spectral CNN = −0.422 IoU [−0.447, −0.397].** Because
-only the input representation changes, the gap is attributable to **representation
-content**, not decoder capacity. Nonlinearity (MLP) raises AUROC (0.578→0.652) but not IoU;
-spatial decoding does not help either.
-
-## Why it matters
-
-Cross-event generalization is what wildfire mapping actually needs in deployment — new
-fires, new geographies. This study shows that a widely used EO foundation model's *frozen*
-representations do not automatically transfer to burn-scar segmentation under a clean
-event-disjoint protocol, and that a cheap spectral baseline remains strong. It provides a
-reproducible, negative-but-informative result: the bottleneck is not the readout but the
-frozen representation's weak transferable burn signal, pointing toward encoder adaptation
-as the next lever.
-
-## Limitations
-
-- Event ≈ one scene (single 512×512 chip); single-date imagery (no dNBR).
-- "Unseen event" = unseen in downstream training; pretraining exposure not controlled.
-- Frozen-only evaluation — fine-tuning not tested; only one foundation checkpoint.
-- Decoder search deliberately limited — failure of tested decoders is not proof that no
-  decoder could succeed. Small burned fractions are the dominant failure regime.
-
-## Next experiment
-
-**Fine-tune (or partially adapt) the Prithvi encoder** on the burn-scar task and compare
-against a **BurnScars-finetuned positive control**, still under the event-disjoint
-protocol. This directly tests whether task-specific adaptation — rather than the frozen
-representation — restores cross-event transfer.
+[Correction and checks](CORRECTION.md) · [Full results](RESEARCH_SUMMARY.md) ·
+[Reproduction guide](REPRODUCIBILITY.md)

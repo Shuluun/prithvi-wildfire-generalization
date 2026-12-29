@@ -13,6 +13,7 @@ M5 scripts) plus the per-event binary prediction maps, and produces:
 No training. Usage (from repo root):
   python scripts/m5_compare.py
 """
+import argparse
 import os
 import sys
 
@@ -21,7 +22,8 @@ import pandas as pd
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from src.data.paths import HLS_BURN_SCARS_DIR, METADATA_ROOT, RESULTS_ROOT  # noqa: E402
-from src.evaluation.bootstrap import bootstrap_ci, summarize_events  # noqa: E402
+from src.evaluation.bootstrap import bootstrap_ci  # noqa: E402
+from src.models.prithvi import FEATURE_LAYOUT  # noqa: E402
 
 OUT = os.path.join(RESULTS_ROOT, "m5_compare")
 METRIC_COLS = ["iou", "dice", "auprc", "auroc"]
@@ -56,13 +58,21 @@ def load_attrs():
 def load_model_matrix():
     """Merge all 5 OOF CSVs on event_id, suffix = model key."""
     oofs = {}
+    split = pd.read_csv(os.path.join(METADATA_ROOT, "splits", "split_k5_event_seed42.csv"))
+    keys = ["event_id", "image_id", "fold"]
+    expected = split.loc[split.role == "test", keys].sort_values("event_id").reset_index(drop=True)
     for key, (path, _pred, _name) in MODELS.items():
         df = pd.read_csv(path)
+        if not df[keys].sort_values("event_id").reset_index(drop=True).equals(expected):
+            raise ValueError(f"{key}: out-of-fold rows do not match the shared test events")
+        if key in ("linear", "mlp", "decoder") and (
+                "feature_layout" not in df or not df.feature_layout.eq(FEATURE_LAYOUT).all()):
+            raise ValueError(f"{key}: legacy or mixed feature layout. Retrain this head.")
         oofs[key] = df[["event_id", "image_id"] + METRIC_COLS +
                        ["true_burn_fraction", "pred_burn_fraction"]]
     m = oofs["rf"]
     for key in ["linear", "mlp", "decoder", "spectral"]:
-        m = m.merge(oofs[key], on="event_id", suffixes=("", f"_{key}"))
+        m = m.merge(oofs[key], on="event_id", suffixes=("", f"_{key}"), validate="one_to_one")
     # rf columns keep their base names (iou, dice, ...); non-rf get _{key} suffix
     return m
 
@@ -96,7 +106,8 @@ def ranking(matrix):
 def paired_deltas(matrix):
     pairs = [("mlp", "linear"), ("mlp", "rf"), ("decoder", "rf"),
              ("decoder", "linear"), ("decoder", "spectral"),
-             ("mlp", "spectral")]
+             ("mlp", "spectral"), ("linear", "rf"), ("linear", "spectral"),
+             ("decoder", "mlp"), ("spectral", "rf")]
     rows = []
     for a, b in pairs:
         for mc in METRIC_COLS:
@@ -229,10 +240,21 @@ def boundary_error(matrix, n_events=576, seed=42):
         ring = outer & ~inner
         d = distance_transform_edt(~ring)
         d[~valid] = -1
+        truth = burned[valid]
+        # Check a map against its own out-of-fold row before counting errors.
+        # A matching file name alone cannot distinguish old and corrected runs.
         for k, key in enumerate(keys):
             pred_dir = MODELS[key][1]
+            flat = np.load(os.path.join(pred_dir, f"{event_id}.npy"), allow_pickle=False)
+            if flat.shape != truth.shape or not np.isin(flat, [0, 1]).all():
+                raise ValueError(f"Invalid prediction map for {key}/{event_id}")
+            iou = (flat & truth).sum() / (flat | truth).sum()
+            col = "iou" if key == "rf" else f"iou_{key}"
+            bf = "pred_burn_fraction" if key == "rf" else f"pred_burn_fraction_{key}"
+            if not np.allclose([iou, flat.mean()], [row[col], row[bf]], rtol=0, atol=1e-12):
+                raise ValueError(f"Map and scores disagree for {key}/{event_id}")
             pred = np.full(mask.shape, -1, np.int8)
-            pred[valid] = np.load(os.path.join(pred_dir, f"{event_id}.npy"))
+            pred[valid] = flat
             err = (pred != mask) & valid
             for b in range(len(edges) - 1):
                 sel = (d >= edges[b]) & (d < edges[b + 1])
@@ -256,6 +278,10 @@ def boundary_error(matrix, n_events=576, seed=42):
 
 
 def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--skip-boundary", action="store_true",
+                    help="Rebuild only tables available from committed CSVs")
+    args = ap.parse_args()
     os.makedirs(OUT, exist_ok=True)
     matrix = load_model_matrix()
     # ensure all 5 models cover the same 576 events
@@ -270,7 +296,8 @@ def main():
     burnfraction(matrix)
     calibration(matrix)
     hardest_easiest(matrix)
-    boundary_error(matrix)
+    if not args.skip_boundary:
+        boundary_error(matrix)
     print(f"\noutputs -> {OUT}")
 
 

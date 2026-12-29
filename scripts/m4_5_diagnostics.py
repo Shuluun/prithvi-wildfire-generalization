@@ -17,6 +17,7 @@ import pandas as pd
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from src.data.paths import HLS_BURN_SCARS_DIR, METADATA_ROOT, RESULTS_ROOT  # noqa: E402
+from src.models.prithvi import FEATURE_LAYOUT  # noqa: E402
 
 OUT = os.path.join(RESULTS_ROOT, "m4_5")
 RF_OOF = os.path.join(RESULTS_ROOT, "m2", "event", "m2_event_oof_predictions.csv")
@@ -36,7 +37,9 @@ def _attrs():
 def merged():
     rf = pd.read_csv(RF_OOF)
     pr = pd.read_csv(PR_OOF)
-    m = rf.merge(pr, on="event_id", suffixes=("_rf", "_pr"))
+    if "feature_layout" not in pr or not pr.feature_layout.eq(FEATURE_LAYOUT).all():
+        raise ValueError("Retrain the linear probe with aligned features")
+    m = rf.merge(pr, on="event_id", suffixes=("_rf", "_pr"), validate="one_to_one")
     a = _attrs()[["event_id", "fire_year", "hls_tile", "burned_fraction"]]
     m = m.merge(a, on="event_id", how="left")
     m["latband"] = m["hls_tile"].str[2]          # MGRS latitude band
@@ -133,7 +136,7 @@ def calibration(m):
     print(f"mean pred burned fraction = {m['pred_burn_fraction_pr'].mean():.3f}")
     print(f"r(true, pred burned fraction) = {r:.3f}")
     print(f"recall mean = {m['recall_pr'].mean():.3f}, precision mean = "
-          f"{m['precision_pr'].mean():.3f}  (=> near-constant 'burned' collapse)")
+          f"{m['precision_pr'].mean():.3f}")
     pd.DataFrame({
         "thresholds": thr["threshold"].tolist(),
         "inner_val_dice": thr["inner_val_dice_at_threshold"].tolist(),

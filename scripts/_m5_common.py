@@ -15,6 +15,7 @@ model forward returns a (1, 1, 512, 512) logit map.
 import json
 import os
 import sys
+from functools import lru_cache
 
 import numpy as np
 import pandas as pd
@@ -25,8 +26,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from src.data.paths import HLS_BURN_SCARS_DIR, METADATA_ROOT, RESULTS_ROOT  # noqa: E402
 from src.data.splits import SPLITS_DIR  # noqa: E402
 from src.evaluation.bootstrap import bootstrap_ci, summarize_events  # noqa: E402
-from src.evaluation.metrics import per_chip_metrics, select_threshold  # noqa: E402
+from src.evaluation.metrics import per_chip_metrics  # noqa: E402
 from src.features.spectral import chip_rng, sample_valid_indices  # noqa: E402
+from src.models import prithvi  # noqa: E402
 
 SEED = 42
 CAP = 2048
@@ -34,9 +36,6 @@ THRESHOLD_GRID = np.linspace(0.01, 0.99, 99)
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 METRIC_COLS = ["iou", "dice", "precision", "recall", "auprc", "auroc"]
 OPT = dict(lr=1e-3, weight_decay=1e-4, max_epochs=50, patience=5)
-
-CACHE_FEAT = os.path.join(RESULTS_ROOT, "m4a", "prithvi_cache", "features")
-
 
 # --------------------------------------------------------------------------- #
 # mask / feature loading
@@ -46,23 +45,27 @@ def mask_path_of(image_id, split_dir):
                         image_id + "_merged.tif").replace("_merged.tif", ".mask.tif")
 
 
+@lru_cache(maxsize=576)
 def load_mask(image_id, split_dir):
     import rasterio
     with rasterio.open(mask_path_of(image_id, split_dir)) as ds:
         return ds.read(1).astype(np.int8)  # (512, 512)
 
 
+@lru_cache(maxsize=576 if DEVICE == "cuda" and os.getenv("PRITHVI_CACHE_FEATURES") == "1" else 0)
+def _frozen_features(image_id):
+    # Optional 4.5 GiB device cache. Keep the original fp16 storage precision.
+    return torch.from_numpy(prithvi.load_cached_features(image_id)).to(DEVICE)
+
+
 def load_prithvi_concat(image_id, split_dir=None):
     """(1, 4096, 32, 32) fp32 — concatenated frozen layers [5,11,17,23]."""
-    a = np.load(os.path.join(CACHE_FEAT, f"{image_id}.npy"))  # (4,1024,32,32) fp16
-    a = a.astype(np.float32).reshape(1, -1, a.shape[2], a.shape[3])
-    return torch.from_numpy(a).to(DEVICE)
+    return _frozen_features(image_id).flatten(0, 1).unsqueeze(0).float()
 
 
 def load_prithvi_layers(image_id, split_dir=None):
     """(1, 4, 1024, 32, 32) fp32 — frozen layers kept separate (for the decoder)."""
-    a = np.load(os.path.join(CACHE_FEAT, f"{image_id}.npy"))  # (4,1024,32,32) fp16
-    return torch.from_numpy(a.astype(np.float32))[None].to(DEVICE)
+    return _frozen_features(image_id).unsqueeze(0).float()
 
 
 def _sigmoid(z):
@@ -72,40 +75,62 @@ def _sigmoid(z):
 # --------------------------------------------------------------------------- #
 # per-chip forward helpers (model returns (1,1,512,512) logits)
 # --------------------------------------------------------------------------- #
-def sampled_pixel_logits_labels(model, load_features, image_id, split_dir, rng,
-                                cap=CAP):
+def _sample_pixels(image_id, split_dir, rng, cap):
     mask = load_mask(image_id, split_dir)
     idx = sample_valid_indices(mask.ravel(), cap, rng)
-    rows, cols = idx // mask.shape[1], idx % mask.shape[1]
     y = mask.ravel()[idx].astype(np.int64)
+    return torch.as_tensor(idx, device=DEVICE), torch.as_tensor(y, device=DEVICE)
+
+
+def sampled_pixel_logits_labels(model, load_features, image_id, split_dir, rng,
+                                cap=CAP):
+    idx, y = _sample_pixels(image_id, split_dir, rng, cap)
     logits = model(load_features(image_id, split_dir))
-    return logits[0, 0, rows, cols], torch.from_numpy(y).to(DEVICE)
+    return logits[0, 0].flatten()[idx], y
 
 
+@torch.no_grad()
 def eval_chip_logits(model, load_features, image_id, split_dir):
     mask = load_mask(image_id, split_dir)
     valid = mask >= 0
     logits = model(load_features(image_id, split_dir))[0, 0]  # (512,512)
     yv = mask[valid].astype(np.int64)
-    lv = logits[valid].detach().cpu().numpy().astype(np.float32)
+    lv = logits.cpu().numpy()[valid]
     return lv, yv
 
 
+def pooled_dice_threshold(counts, grid):
+    """Counts by label and number of thresholds passed (including equality)."""
+    # Bin zero passes no threshold. Suffix sums give predictions at each cutoff.
+    fp, tp = counts[:, :0:-1].cumsum(axis=1)[:, ::-1]
+    denom = fp + tp + counts[1].sum()
+    scores = np.divide(2 * tp, denom, out=np.full(len(grid), -np.inf), where=denom > 0)
+    best = int(scores.argmax())  # first maximum, as in select_threshold
+    return float(scores[best]), float(grid[best])
+
+
+def threshold_counts(mask, probs, grid):
+    """Histogram all valid pixels in one pass instead of scanning each 99 times."""
+    bins = torch.bucketize(probs.double(), grid, right=True)
+    width = len(grid) + 1
+    # Labels -1, 0, 1 occupy separate rows. Discard the invalid row.
+    indices = bins + (mask.long() + 1) * width
+    return torch.bincount(indices.flatten(), minlength=3 * width).view(3, width)[1:]
+
+
+@torch.no_grad()
 def fold_val_dice(model, load_features, val_rows, img_split):
-    yt, yp = [], []
+    grid = torch.as_tensor(THRESHOLD_GRID, device=DEVICE, dtype=torch.float64)
+    counts = torch.zeros((2, len(grid) + 1), device=DEVICE, dtype=torch.long)
     for image_id in val_rows["image_id"]:
-        lv, yv = eval_chip_logits(model, load_features, image_id,
-                                  img_split[image_id])
-        if len(yv) == 0:
-            continue
-        yt.append(yv)
-        yp.append(lv)
-    if not yt:
+        split = img_split[image_id]
+        mask = torch.from_numpy(load_mask(image_id, split)).to(DEVICE)
+        logits = model(load_features(image_id, split))[0, 0]
+        counts += threshold_counts(mask, torch.sigmoid(logits), grid)
+    counts = counts.cpu().numpy()
+    if not counts.sum():
         return 0.0, None
-    yt = np.concatenate(yt)
-    yp = np.concatenate(yp)
-    thr, dice = select_threshold(yt, _sigmoid(yp), THRESHOLD_GRID)
-    return dice, thr
+    return pooled_dice_threshold(counts, THRESHOLD_GRID)
 
 
 def train_model(model, load_features, train_rows, val_rows, img_split,
@@ -118,25 +143,31 @@ def train_model(model, load_features, train_rows, val_rows, img_split,
     best = {"epoch": -1, "val_dice": -1.0, "state": None, "loss": None}
     patience_left = opt["patience"]
 
+    # The seed and sampling budget are fixed per chip across epochs.
+    samples = {image_id: _sample_pixels(image_id, img_split[image_id],
+                                         chip_rng(SEED, image_id), CAP)
+               for image_id in train_rows["image_id"]}
     for epoch in range(1, opt["max_epochs"] + 1):
         model.train()
         losses = []
         for image_id in train_rows["image_id"]:
-            rng = chip_rng(SEED, image_id)
-            logits_s, y = sampled_pixel_logits_labels(
-                model, load_features, image_id, img_split[image_id], rng, CAP)
+            idx, y = samples[image_id]
             if len(y) == 0:
                 continue
+            logits_s = model(load_features(image_id, img_split[image_id]))[0, 0].flatten()[idx]
             loss = loss_fn(logits_s, y.float())
             optimizer.zero_grad()
             loss.backward()
             optimizer.step()
-            losses.append(float(loss.detach().cpu()))
-        mean_loss = float(np.mean(losses)) if losses else float("nan")
+            losses.append(loss.detach())
+        mean_loss = torch.stack(losses).double().mean().item() if losses else float("nan")
+        if not np.isfinite(mean_loss):
+            raise ValueError("Non-finite training loss")
 
         # early-stopping monitor: inner-val Dice (dropout/BN off for determinism)
         model.eval()
         val_dice, _ = fold_val_dice(model, load_features, val_rows, img_split)
+        print(f"  epoch {epoch}: loss={mean_loss:.5f} val_dice={val_dice:.5f}", flush=True)
         if val_dice > best["val_dice"]:
             best = {"epoch": epoch, "val_dice": val_dice,
                     "state": {k: v.detach().cpu().clone()
@@ -183,6 +214,7 @@ def run_experiment(build_model, load_features, out_root, tag, arch_desc,
             n_neg += int((m == 0).sum())
         pos_weight = n_neg / n_pos if n_pos else 1.0
 
+        torch.manual_seed(SEED)
         model = build_model()
         if n_trainable is None:
             n_trainable = int(model.n_trainable)
@@ -194,7 +226,7 @@ def run_experiment(build_model, load_features, out_root, tag, arch_desc,
                                       test_rows["event_id"]):
             lv, yv = eval_chip_logits(model, load_features, image_id,
                                       img_split[image_id])
-            yp = _sigmoid(lv)
+            yp = _sigmoid(lv).astype(np.float64)  # same cutoff for metrics and maps
             m = per_chip_metrics(yv, yp, thr)
             oof_all.append({"event_id": event_id, "image_id": image_id,
                             "fold": f, "threshold": thr, **m})
@@ -224,6 +256,8 @@ def run_experiment(build_model, load_features, out_root, tag, arch_desc,
                  "iou", "dice", "precision", "recall", "auprc", "auroc",
                  "true_burn_fraction", "pred_burn_fraction", "n_valid"]
     oof = oof[col_order].sort_values("event_id").reset_index(drop=True)
+    if load_features in (load_prithvi_layers, load_prithvi_concat):
+        oof["feature_layout"] = prithvi.FEATURE_LAYOUT
     oof.to_csv(os.path.join(out_root, f"{tag}_event_oof_predictions.csv"),
                index=False)
     pd.DataFrame(fold_rows).to_csv(os.path.join(out_root, f"{tag}_fold_summary.csv"),
@@ -241,12 +275,15 @@ def run_experiment(build_model, load_features, out_root, tag, arch_desc,
         "architecture": arch_desc,
         "trainable_params": n_trainable,
         "seed": SEED,
+        "torch_seed_per_fold": SEED,
         "cap_pixels_per_train_chip": CAP,
         "opt": OPT,
         "threshold_grid": THRESHOLD_GRID.tolist(),
         "n_primary_events": int(len(primary)),
         "device": DEVICE,
     }
+    if load_features in (load_prithvi_layers, load_prithvi_concat):
+        config["frozen_features"] = prithvi.cache_metadata()
     if extra_config:
         config.update(extra_config)
     with open(os.path.join(out_root, f"{tag}_config.json"), "w",
@@ -267,8 +304,15 @@ def run_experiment(build_model, load_features, out_root, tag, arch_desc,
 def paired_delta(model_oof, baseline_path, baseline_name, model_name,
                  metric_cols=METRIC_COLS, out_path=None):
     base = pd.read_csv(baseline_path)
+    if baseline_name == "linear" and (
+            "feature_layout" not in base or not base.feature_layout.eq(prithvi.FEATURE_LAYOUT).all()):
+        raise ValueError("Rebuild the linear baseline with aligned Prithvi features")
+    keys = ["event_id", "image_id", "fold"]
+    expected = base[keys].sort_values("event_id").reset_index(drop=True)
+    if not model_oof[keys].sort_values("event_id").reset_index(drop=True).equals(expected):
+        raise ValueError("Paired results must have identical events, images and test folds")
     merged = base.merge(model_oof, on="event_id",
-                        suffixes=(f"_{baseline_name}", f"_{model_name}"))
+                        suffixes=(f"_{baseline_name}", f"_{model_name}"), validate="one_to_one")
     rows = []
     for mc in metric_cols:
         bc, mc2 = f"{mc}_{baseline_name}", f"{mc}_{model_name}"

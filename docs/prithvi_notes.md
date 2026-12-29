@@ -148,4 +148,5 @@ rejected. In 0.99.x, Prithvi backbones are registered into **timm**'s model regi
 
 - ≈8 GB of VRAM is sufficient for frozen embedding extraction plus a lightweight decoder; full
   fine-tuning at 224×224 / batch 16 would likely exceed this memory.
-- Raw data and caches are stored outside the repository (see `src/data/paths.py`).
+- The raw imagery and weights live outside the repository. The versioned feature arrays
+  under `results/m4a/` stay local. See the [layout correction](CORRECTION.md).

@@ -1,4 +1,4 @@
-"""M4.5 figures — boundary-resolution error curve + visual failure-case panels.
+"""M4.5 figures — boundary-resolution error curve and diagnostic examples.
 
 Consumes the M4.5 CSVs and the per-event binary maps (RF + Prithvi-linear). No
 training. Outputs to results/m4_5/.
@@ -30,11 +30,6 @@ PR_COL = "#d7191c"
 GT_COLORS = {1: "#d7191c", 0: "#bdbdbd", -1: "#000000"}
 
 
-def _mask_path(image_id, split_dir):
-    return os.path.join(HLS_BURN_SCARS_DIR, split_dir,
-                        image_id + "_merged.tif").replace("_merged.tif", ".mask.tif")
-
-
 def _load_rgb_mask(image_id, split_dir):
     mp = os.path.join(HLS_BURN_SCARS_DIR, split_dir, image_id + "_merged.tif")
     with rasterio.open(mp) as ds:
@@ -64,24 +59,24 @@ def _pred_map(event_id, pred_dir, mask):
 
 
 def fig_boundary(out):
-    b = pd.read_csv(os.path.join(OUT, "m4_5_boundary_error.csv"))
+    b = pd.read_csv(os.path.join(out, "m4_5_boundary_error.csv"))
     x = np.arange(len(b))
     fig, ax = plt.subplots(figsize=(7, 4.5))
     ax.plot(x, b["rf_err_rate"], "-o", color=RF_COL, lw=1.8, ms=5,
             label="spectral RF")
-    ax.plot(x, b["pr_err_rate"], "-o", color=PR_COL, lw=1.8, ms=5,
+    ax.plot(x, b["pr_err_rate"], "--s", color=PR_COL, lw=1.8, ms=5,
             label="Prithvi linear")
     ax.set_xticks(x)
     ax.set_xticklabels(b["dist_bin"], rotation=45, fontsize=8)
     ax.set_xlabel("distance from ground-truth burn boundary (px)")
     ax.set_ylabel("pixel error rate")
-    ax.set_ylim(0, 0.9)
-    ax.legend(frameon=False, loc="center right")
+    ax.set_ylim(bottom=0)
+    ax.legend(frameon=False, loc="best")
     ax.spines[["top", "right"]].set_visible(False)
     ax.grid(color="#636363", alpha=0.2, lw=0.5)
     fig.suptitle("Error rate vs distance from burn boundary — RF vs Prithvi linear")
     fig.tight_layout()
-    p = os.path.join(OUT, "fig_m4_5_boundary_error.png")
+    p = os.path.join(out, "fig_m4_5_boundary_error.png")
     fig.savefig(p, dpi=150)
     plt.close(fig)
     return p
@@ -99,25 +94,30 @@ def _categories(m):
 
 
 def fig_panels(m, img_split, out, k=2):
-    rf = pd.read_csv(RF_OOF); pr = pd.read_csv(PR_OOF)
-    mm = rf.merge(pr, on="event_id", suffixes=("_rf", "_pr"))
-    mm = _categories(mm)
-
-    picks = {
-        "RF >> Prithvi": mm[mm.cat == "RF_wins"].sort_values(
-            "iou_pr", ascending=True).head(k),
-        "Prithvi >> RF": mm[mm.cat.isin(["Prithvi_wins", "Prithvi_better"])]
-            .sort_values("iou_rf", ascending=True).head(k),
-        "both good": mm[mm.cat == "both_good"].sort_values(
-            "iou_pr", ascending=False).head(k),
-        "both poor": mm[mm.cat == "both_fail"].sort_values(
-            "iou_rf", ascending=True).head(k),
-        "low burn": mm.sort_values("true_burn_fraction_rf", ascending=True).head(k),
-    }
-
+    mm = _categories(m.dropna(subset=["iou_rf", "iou_pr"]).copy())
+    rules = [
+        ("Only RF ≥ 0.5\nLowest linear IoU", mm.cat == "RF_wins", "iou_pr", True),
+        ("Linear ≥ RF*\nLowest RF IoU", mm.cat.isin(["Prithvi_wins", "Prithvi_better"]),
+         "iou_rf", True),
+        ("Both ≥ 0.5\nHighest linear IoU", mm.cat == "both_good", "iou_pr", False),
+        ("Both < 0.1\nLowest RF IoU", mm.cat == "both_fail", "iou_rf", True),
+        ("All events\nLeast area burned", mm.true_burn_fraction_rf.notna(),
+         "true_burn_fraction_rf", True),
+    ]
+    picks = []
+    for label, keep, col, ascending in rules:
+        subset = mm.loc[keep].sort_values([col, "event_id"], ascending=[ascending, True])
+        if not subset.empty:
+            picks.append((label, subset.head(k)))
     n_rows = len(picks)
-    fig, axes = plt.subplots(n_rows, 4 * k, figsize=(4 * k * 1.6, n_rows * 1.9))
-    for ri, (label, sub) in enumerate(picks.items()):
+    fig, axes = plt.subplots(n_rows, 4 * k, figsize=(4 * k * 1.6 + 2, n_rows * 1.9 + 1.3),
+                             squeeze=False)
+    fig.subplots_adjust(left=0.145, right=0.99, bottom=0.10, top=0.90, wspace=0.05, hspace=0.23)
+    for ax in axes.flat:
+        ax.set_axis_off()
+    for ri, (label, sub) in enumerate(picks):
+        axes[ri, 0].text(-0.1, 0.5, label, transform=axes[ri, 0].transAxes,
+                         ha="right", va="center", weight="bold", fontsize=9)
         for j, (_, row) in enumerate(sub.iterrows()):
             image_id = row["image_id_rf"]
             disp, mask = _load_rgb_mask(image_id, img_split[image_id])
@@ -125,20 +125,20 @@ def fig_panels(m, img_split, out, k=2):
             p_pr = _pred_map(row["event_id"], PR_PRED, mask)
             axs = [axes[ri, 4 * j], axes[ri, 4 * j + 1],
                    axes[ri, 4 * j + 2], axes[ri, 4 * j + 3]]
-            axs[0].imshow(disp); axs[0].set_axis_off()
-            axs[1].imshow(_mask_rgb(mask)); axs[1].set_axis_off()
-            axs[2].imshow(_mask_rgb(p_rf)); axs[2].set_axis_off()
-            axs[3].imshow(_mask_rgb(p_pr)); axs[3].set_axis_off()
-            if j == 0:
-                axs[0].set_title(
-                    f"{label}\nRF IoU={row['iou_rf']:.2f}  P IoU={row['iou_pr']:.2f}",
-                    fontsize=8, loc="left")
-            if ri == 0:
-                for ax, t in zip(axs, ["RGB", "GT", "RF", "Prithvi"]):
-                    ax.set_title(t, fontsize=8)
-    fig.suptitle("Frozen Prithvi linear probe vs spectral RF — representative panels")
-    fig.tight_layout()
-    p = os.path.join(OUT, "fig_m4_5_failure_panels.png")
+            panels = [disp, _mask_rgb(mask), _mask_rgb(p_rf), _mask_rgb(p_pr)]
+            titles = ["RGB", f"Burned {row['true_burn_fraction_rf']:.1%}",
+                      f"RF {row['iou_rf']:.3f}", f"Linear {row['iou_pr']:.3f}"]
+            for ax, im, title in zip(axs, panels, titles):
+                ax.imshow(im, interpolation="nearest")
+                ax.set_title(title, fontsize=9)
+    fig.suptitle("Spectral RF and frozen Prithvi linear probe by event IoU", y=0.98)
+    fig.text(0.5, 0.055, "*Linear ≥ RF excludes pairs with both IoUs ≥ 0.5 or both < 0.1. "
+             "Rows show up to two events each, with ties resolved by event ID.",
+             ha="center", fontsize=9)
+    fig.text(0.5, 0.03, "Each group shows RGB, the reference mask and both predictions. "
+             "Red = burned     ·     Gray = unburned     ·     Black = excluded",
+             ha="center", fontsize=9, color="#636363")
+    p = os.path.join(out, "fig_m4_5_failure_panels.png")
     fig.savefig(p, dpi=140)
     plt.close(fig)
     return p
@@ -147,7 +147,7 @@ def fig_panels(m, img_split, out, k=2):
 def main():
     os.makedirs(OUT, exist_ok=True)
     m = pd.read_csv(RF_OOF).merge(pd.read_csv(PR_OOF), on="event_id",
-                                  suffixes=("_rf", "_pr"))
+                                  suffixes=("_rf", "_pr"), validate="one_to_one")
     attrs = pd.read_csv(os.path.join(METADATA_ROOT, "event_attributes.csv"))
     img_split = dict(zip(attrs["image_id"], attrs["split"]))
     figs = [fig_boundary(OUT), fig_panels(m, img_split, OUT)]

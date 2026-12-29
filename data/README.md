@@ -1,9 +1,9 @@
 # Data
 
 This repository tracks the **small metadata** needed to audit and reproduce the study's event
-linkage and splits. The **raw** HLS/MTBS imagery, model weights, and the frozen feature cache are
-large and are stored outside the repository (see `src/data/paths.py` for the `PRITHVI_WF_ROOT`
-storage-root convention).
+linkage and splits. The raw HLS/MTBS imagery and model weights live outside the repository.
+The local feature cache under `results/m4a/` is ignored by Git. See the
+[reproduction guide](../docs/REPRODUCIBILITY.md) for paths and cache checks.
 
 ## `metadata/`
 

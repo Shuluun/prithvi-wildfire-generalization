@@ -6,6 +6,7 @@ version, normalization math, input-tensor packing, the CLS-drop / square-grid
 reshape logic in ``extract_layer_features``, and the frozen feature-cache
 metadata/index (skipped when the cache has not been generated).
 """
+import json
 import os
 import sys
 
@@ -15,7 +16,6 @@ import pytest
 import torch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from src.data.paths import RESULTS_ROOT  # noqa: E402
 from src.models import prithvi  # noqa: E402
 
 
@@ -93,13 +93,38 @@ def test_extract_layer_features_shapes():
         assert tuple(feats[li].shape) == (1, 1024, 32, 32)
 
 
-def test_extract_layer_features_drops_cls():
+@pytest.mark.parametrize("side,channels", [(2, 4), (3, 5), (32, 1024)])
+def test_every_patch_keeps_its_channels_and_position(side, channels):
     model = _fake_model()
-    # tag the CLS token so we can verify it is removed from the reshaped maps
-    raw = [torch.full((1, 1025, 1024), 7.0) for _ in range(24)]
+    # The real case has N == C == 1024. A wrong transpose is invisible in shape.
+    n = side ** 2
+    base = torch.arange(2 * (n + 1) * channels).view(2, n + 1, channels)
+    raw = {li: base + li * base.numel() for li in prithvi.SELECTED_LAYERS}
+    for tokens in raw.values():
+        tokens[:, 0] = -1  # CLS sentinel
     model.forward_features = lambda x: raw
     feats = prithvi.extract_layer_features(model, None)
-    assert torch.all(feats[5] == 7.0)
+    for li, out in feats.items():
+        assert out.shape == (2, channels, side, side)
+        assert out.is_contiguous()
+        assert torch.equal(out.permute(0, 2, 3, 1).reshape(2, n, channels), raw[li][:, 1:])
+
+
+def test_reject_incomplete_or_legacy_cache(tmp_path, monkeypatch):
+    monkeypatch.setattr(prithvi, "CACHE_ROOT", tmp_path)
+    manifest = tmp_path / "m4a_cache_metadata.json"
+    with pytest.raises(ValueError, match="incompatible"):
+        prithvi.load_cached_features("test")
+    meta = prithvi.cache_metadata()
+    del meta["feature_layout"]
+    manifest.write_text(json.dumps(meta))
+    with pytest.raises(ValueError, match="incompatible"):
+        prithvi.load_cached_features("test")
+    meta["feature_layout"] = prithvi.FEATURE_LAYOUT
+    meta["preprocessing_version"] = "different"
+    manifest.write_text(json.dumps(meta))
+    with pytest.raises(ValueError, match="incompatible"):
+        prithvi.load_cached_features("test")
 
 
 def test_extract_layer_features_nonsquare_raises():
@@ -113,14 +138,13 @@ def test_extract_layer_features_nonsquare_raises():
 
 @pytest.fixture(scope="module")
 def cache_dir():
-    d = os.path.join(RESULTS_ROOT, "m4a", "prithvi_cache")
+    d = prithvi.CACHE_ROOT
     if not os.path.exists(os.path.join(d, "m4a_cache_metadata.json")):
         pytest.skip("M4a feature cache not generated")
     return d
 
 
 def test_cache_metadata(cache_dir):
-    import json
     with open(os.path.join(cache_dir, "m4a_cache_metadata.json"),
               encoding="utf-8") as fh:
         meta = json.load(fh)
@@ -129,6 +153,7 @@ def test_cache_metadata(cache_dir):
     assert meta["selected_layers"] == [5, 11, 17, 23]
     assert meta["input_band_order"] == prithvi.BAND_ORDER
     assert meta["feature_dtype"] == "float16"
+    assert meta["feature_layout"] == prithvi.FEATURE_LAYOUT
     assert meta["n_events"] == 576
     assert meta["preprocessing_version"] == prithvi.preprocessing_version()
 

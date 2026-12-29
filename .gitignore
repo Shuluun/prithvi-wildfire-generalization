@@ -17,6 +17,7 @@ data/metadata/splits/split_loeo_*.csv
 
 # Caches & embeddings (regenerable)
 cache/
+results/m4a/
 *.npy
 *.npz
 *.h5

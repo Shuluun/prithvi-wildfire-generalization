@@ -1,129 +1,139 @@
-# Reproducibility
+# Reproducing the corrected wildfire comparison
 
-This document records every step needed to reproduce the study's inputs, splits, models, and
-figures. It does **not** re-run the expensive experiments; it records what a clean checkout must
-have and what each command produces.
+## Check the published tables
 
-## 1. Environment
+Run these commands from the repository root in the project environment. The comparison reads
+one out-of-fold row per model and wildfire, checks image IDs and fold assignments against the
+test manifest, and rejects old or mixed Prithvi layouts.
 
-- Interpreter: the `prithvi-wf` conda environment (Python 3.11.16).
-- Key packages: `torch==2.5.0+cu124`, `terratorch==0.99.7`, `scikit-learn`, `rasterio`,
-  `geopandas`, `matplotlib`, `pandas`, `numpy`.
-- Full pinning: `environment.yml` (conda) and `requirements-lock.txt` (pip).
-
-## 2. Paths (env-controlled)
-
-- Raw data and caches live **outside** this repository. `src/data/paths.py` defaults the storage
-  root to a sibling `data/` directory next to the repo's parent; set `PRITHVI_WF_ROOT` to point
-  elsewhere.
-- Raw data (NOT in git): `<root>/data/raw/hls_burn_scars/{train,val,test}/` (each chip
-  `..._merged.tif` + `.mask.tif`) and `<root>/data/raw/mtbs/` (MTBS perimeters shapefile).
-- Small tracked metadata (IN git): `data/metadata/` (events, event_attributes, chip_inventory,
-  splits).
-- Results (IN git, except regenerable prediction maps): `results/`.
-
-## 3. Foundation checkpoint identity (recorded, not re-downloaded)
-
-- Model: `ibm-nasa-geospatial/Prithvi-EO-2.0-300M`; backbone `prithvi_eo_v2_300`; checkpoint file
-  `Prithvi_EO_V2_300M.pt` (foundation only, **no** BurnScars-finetuned weights). 303,886,336
-  parameters, **frozen** (`requires_grad = False`).
-- Frozen layers `[5, 11, 17, 23]`, CLS token dropped, patch tokens → `[B, 1024, 32, 32]` per
-  layer; concat = `[B, 4096, 32, 32]`.
-- Reflectance-scale (0–1) preprocessing constants are hard-recorded in `src/models/prithvi.py`
-  (`REFLECTANCE_MEAN` / `REFLECTANCE_STD`), band order `BLUE,GREEN,RED,NIR_NARROW,SWIR_1,SWIR_2`; a
-  preprocessing hash (`preprocessing_version()`) guards the feature cache against silent mismatch.
-
-## 4. Random seeds (recorded)
-
-- Split seed: **42** (all `split_k5_*_seed42.csv`).
-- Bootstrap seed: **42**, 10,000 resamples (`src/evaluation/bootstrap.py`).
-- Per-chip pixel sampling: `chip_rng(SEED=42, image_id)`.
-- Threshold grid: `linspace(0.01, 0.99, 99)`, maximized on inner-val pooled burned Dice.
-
-## 5. Commands (run from repo root; `python` = the env interpreter above)
-
-### Data preparation, event reconstruction, splits
 ```bash
-python scripts/m1_chip_inventory.py                 # chip_inventory.csv
-python scripts/m1_reconstruct_events.py --pilot 100 # pilot matching
-python scripts/m1_reconstruct_events.py --full      # full MTBS matching
-python scripts/m1_analyze_events.py                 # events.csv + per-event stats
-python scripts/m1_5_qc.py                           # QC audit
-python scripts/m1_5_visual_qc.py                    # visual QC images
-python scripts/m1_5_make_splits.py                  # spatial-overlap / tile-disjoint splits
-python scripts/m1_6_make_protocol.py                # shared event-disjoint K5 (primary)
-python scripts/m1_6_ambiguous_qc.py                 # ambiguous-event QC
+python -m pytest tests -q
+python scripts/m5_compare.py --skip-boundary
 ```
 
-### Spectral baseline
+The second command rebuilds the matrix, rankings, paired differences, burned-fraction
+strata, threshold diagnostics and extreme-event table in `results/m5_compare/`. The committed
+boundary table stays untouched. Tests requiring local imagery or feature arrays skip when
+those inputs are absent.
+
+## Environment and inputs
+
+The correction used Python 3.11.16, PyTorch 2.5.0+cu124, TerraTorch 0.99.7 and CUDA.
+See [environment.yml](../environment.yml) and [requirements-lock.txt](../requirements-lock.txt)
+for the original Windows environment and package versions.
+
 ```bash
-python scripts/m2_make_inner_split.py               # inner K5 folds (seed 42)
-python scripts/m2_spectral_baseline.py --protocol event # primary RF -> OOF IoU/Dice/AUROC
-python scripts/m2_paired_sensitivity.py             # primary-vs-spatial paired deltas
-python scripts/m2_make_figures.py                   # spectral-baseline figures
+conda env create -f environment.yml
+conda activate prithvi-wf
 ```
 
-### Frozen-Prithvi feature extraction + linear probe
+The default storage root is the **parent of the checkout**. Set `PRITHVI_WF_ROOT` to override
+it. Unpack `ibm-nasa-geospatial/hls_burn_scars` under
+`<root>/data/raw/hls_burn_scars/{training,validation}/` with each
+`<image_id>_merged.tif` next to `<image_id>.mask.tif`. The folder names indicate source
+locations. Actual training, validation and test roles come from the committed manifests.
+MTBS perimeters in `<root>/data/raw/mtbs/mtbs_perims_DD/` are needed only for rebuilding the
+links between chips and events.
+
+The frozen encoder is the foundation checkpoint `Prithvi_EO_V2_300M.pt` from
+`ibm-nasa-geospatial/Prithvi-EO-2.0-300M`, snapshot
+`9eb1b1102806593963daa333bcc491b1c6f8562f`. To use an existing local snapshot, set
+`HF_HUB_CACHE` to the directory containing the model cache and `HF_HUB_OFFLINE=1`.
+The run used six reflectance bands in the order BLUE, GREEN, RED, NIR_NARROW, SWIR_1,
+SWIR_2 and the normalization constants in [prithvi.py](../src/models/prithvi.py).
+All 303,886,336 encoder parameters stay frozen.
+
+## Rebuild the models
+
+Start from the committed metadata in `data/metadata/`. For a full reproduction use a fresh
+checkout so that regenerated predictions, thresholds and figures stay together.
+The spectral runs are independent of the Prithvi cache.
+
 ```bash
-python scripts/m4a_prithvi_feasibility.py verify    # env/checkpoint sanity
-python scripts/m4a_prithvi_feasibility.py smoke     # 4-chip smoke
-python scripts/m4a_prithvi_feasibility.py extract   # 576-event frozen cache (results/m4a/prithvi_cache/)
-python scripts/m4a_prithvi_feasibility.py sanity    # cache sanity
-python scripts/m4b_linear_probe.py                  # frozen linear probe
+python scripts/m2_spectral_baseline.py --protocol event
+python scripts/m5_spectral_cnn_control.py
+
+python scripts/m4a_prithvi_feasibility.py verify
+python scripts/m4a_prithvi_feasibility.py smoke
+python scripts/m4a_prithvi_feasibility.py extract
+python scripts/m4a_prithvi_feasibility.py sanity --n 8
+python scripts/m4b_linear_probe.py
+python scripts/m5a_pointwise_mlp.py
+python scripts/m5b_spatial_decoder.py
+python scripts/m4b_layer_probe.py --layers 5,11,17,23
 ```
 
-### Representation diagnostics
+- The extractor writes 576 float16 arrays of shape `[4,1024,32,32]` into
+  `results/m4a/patch_row_major_chw_v2/features/`. It writes a completion manifest last.
+  The old `prithvi_cache` directory cannot be used. The sanity check compares a seeded
+  sample against TerraTorch's own map conversion after rounding to the cache dtype.
+- Optional `PRITHVI_CACHE_FEATURES=1` keeps the 4.5 GiB frozen arrays on the GPU
+  for the lifetime of a CUDA process. The correction used this option. Each head
+  still takes float32 inputs.
+- The primary split is `split_k5_event_seed42.csv`. Inside each outer fold,
+  `split_k5_event_inner_seed42.csv` selects 367 or 368 train events, 93 validation
+  events and 115 or 116 test events. Each train chip supplies up to 2,048 valid pixels,
+  sampled without replacement using `chip_rng(42, image_id)`. The same sample is used
+  across epochs. Pixels labeled −1 are omitted from loss and scoring.
+- The forest uses 300 trees and seed 42. Neural heads use AdamW (learning rate 0.001,
+  weight decay 0.0001), weighted binary cross-entropy, at most 50 epochs and early
+  stopping after five epochs without improvement. The corrected runs set
+  `torch.manual_seed(42)` before every fold. The original spectral CNN archive did
+  not fix its initialization, so a new training run can differ. CUDA kernels may also
+  introduce small differences.
+- Each fold selects the first threshold maximizing pooled validation Dice on
+  `linspace(0.01, 0.99, 99)`. Neural validation accumulates counts by label and number
+  of thresholds passed. The tests compare this with direct threshold scans. No test
+  labels select a model, epoch or threshold.
+- Paired intervals resample event-level differences 10,000 times with seed 42. Every
+  event has equal weight, regardless of valid area. Intervals condition on these
+  folds and fits. They do not account for spatial dependence or training variability.
+
+## Regenerate diagnostics and figures
+
+These commands also require the local rasters and matching binary predictions for all
+five models. The full comparison checks each map's IoU and predicted burned fraction
+against its out-of-fold row before computing the boundary profile.
+
 ```bash
-python scripts/m4_5_diagnostics.py                  # error overlap, stratifications, layers
+python scripts/m4_make_figures.py
+python scripts/m4_5_diagnostics.py
 python scripts/m4_5_make_figures.py
+python scripts/m5_compare.py
+python scripts/m6_make_figures.py
+python -m pytest tests -q
 ```
 
-### Nonlinear / spatial / matched-spectral readouts
+The six final figures are under `results/figures/final/`. Figure 5 selects the nearest
+unused event at the 10th and 90th percentiles of decoder minus spectral CNN IoU, the
+10th percentile of their average IoU, and the 10th percentile of burned fraction.
+Event ID resolves ties. These cases illustrate variation within the test set.
+
+## Optional reconstruction of metadata and baseline sensitivities
+
+For the corrected run we reused the original manifests. To reconstruct them from raw
+inputs, run the following sequence separately **before** fitting any models.
+
 ```bash
-python scripts/m5a_pointwise_mlp.py                 # pointwise MLP (no 3x3 conv)
-python scripts/m5b_spatial_decoder.py               # lightweight spatial decoder
-python scripts/m5_spectral_cnn_control.py           # matched spectral CNN control
-python scripts/m5_compare.py                        # 5-model matrix + paired bootstrap CIs
+python scripts/m1_chip_inventory.py
+python scripts/m1_reconstruct_events.py --pilot 100
+python scripts/m1_reconstruct_events.py --full --min-confidence 0.4 --min-inter-ratio 0.01
+python scripts/m1_analyze_events.py
+python scripts/m1_5_qc.py
+python scripts/m1_5_visual_qc.py
+python scripts/m1_5_make_splits.py
+python scripts/m1_6_make_protocol.py
+python scripts/m1_6_ambiguous_qc.py
+python scripts/m2_make_inner_split.py
 ```
 
-`m5_compare.py` rebuilds the committed `results/m5_compare/` tables from the committed per-event
-out-of-fold predictions and thresholds. Only the boundary-error table additionally requires the
-raw HLS imagery and the regenerated `.npy` prediction maps (see §6).
+The optional RF spatial sensitivity needs its own fit after the primary RF run.
 
-### Final figures
 ```bash
-python scripts/m6_make_figures.py                   # fig1..fig6 -> results/figures/final/
+python scripts/m2_spectral_baseline.py --protocol spatial
+python scripts/m2_paired_sensitivity.py
+python scripts/m2_make_figures.py
 ```
 
-### Tests
-```bash
-python -m pytest tests/ -q
-```
-
-## 6. What is committed vs regenerable
-
-| Artifact | Committed? | Note |
-|---|---|---|
-| `data/metadata/*.csv` (events, attrs, inventory, K5 splits) | ✅ yes | event linkage auditable in git |
-| `data/metadata/splits/split_loeo_seed42.csv` (~55 MB) | ❌ no | regenerable via `m1_5_make_splits.py`; superseded by K5 manifests |
-| per-event OOF predictions + thresholds (`results/{m2,m4_linear_probe,m5a,m5b,m5_spectral_cnn}/…`) | ✅ yes | primary per-event results; feed `m5_compare.py` |
-| `results/m5_compare/*.csv` (matrix, ranking, deltas, …) | ✅ yes | frozen summary tables; **feed all final figures** |
-| final figures `results/figures/final/*.png` | ✅ yes | generated by `m6_make_figures.py` |
-| raw HLS/MTBS data, frozen feature cache, `.npy` prediction maps, `.log`, weights | ❌ no | gitignored; regenerable via the commands above |
-
-## 7. Reproducibility audit checklist
-
-- [x] environment spec pinned (`environment.yml`, `requirements-lock.txt`)
-- [x] data acquisition/preparation command recorded (§5)
-- [x] event reconstruction command recorded (§5)
-- [x] split generation command recorded (§5)
-- [x] spectral-baseline RF command recorded
-- [x] feature extraction + linear probe commands recorded
-- [x] readout-comparison commands recorded
-- [x] figure-generation command recorded
-- [x] random seeds recorded (§4)
-- [x] paths env-controlled (`PRITHVI_WF_ROOT`); no hardcoded absolute paths
-- [x] large caches/data/weights gitignored (`.gitignore`)
-- [x] exact model checkpoint recorded (§3)
-- [x] result CSVs needed for figures committed (§6)
-- [x] raw large predictions not committed (regenerable)
+Raw rasters, model weights, arrays, binary maps and logs are excluded from Git.
+The [correction record](CORRECTION.md) describes which original artifacts remain valid.

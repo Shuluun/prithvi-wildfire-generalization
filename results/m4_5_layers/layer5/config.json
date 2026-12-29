@@ -1,0 +1,37 @@
+{
+  "layer": 5,
+  "frozen_features": {
+    "feature_layout": "patch_row_major_chw_v2",
+    "model_id": "ibm-nasa-geospatial/Prithvi-EO-2.0-300M",
+    "backbone": "prithvi_eo_v2_300",
+    "checkpoint": "Prithvi_EO_V2_300M.pt",
+    "selected_layers": [
+      5,
+      11,
+      17,
+      23
+    ],
+    "input_band_order": [
+      "BLUE",
+      "GREEN",
+      "RED",
+      "NIR_NARROW",
+      "SWIR_1",
+      "SWIR_2"
+    ],
+    "preprocessing_version": "0f68c7cfa0a84272",
+    "feature_dtype": "float16",
+    "num_frames": 1,
+    "n_events": 576
+  },
+  "in_channels": 1024,
+  "seed": 42,
+  "cap_pixels_per_train_chip": 2048,
+  "opt": {
+    "lr": 0.001,
+    "weight_decay": 0.0001,
+    "max_epochs": 50,
+    "patience": 5
+  },
+  "n_primary_events": 576
+}

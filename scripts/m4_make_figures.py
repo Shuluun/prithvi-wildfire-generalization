@@ -4,7 +4,7 @@ Reads results/m4_linear_probe/m4_event_oof_predictions.csv + saved per-event
 binary predictions and produces:
   1. per-event burned-IoU / Dice distributions
   2. IoU vs true burned fraction
-  3. representative predictions (RGB / GT / Prithvi-linear) low/median/high
+  3. diagnostic examples (RGB / GT / Prithvi-linear) low/median/high
   4. paired Prithvi-linear minus RF delta distributions (4 metrics)
 
 Usage (from repo root):  python scripts/m4_make_figures.py
@@ -56,8 +56,7 @@ def fig_distributions(oof, out_dir):
         vals = oof[col].dropna()
         ax.hist(vals, bins=30, color=HUE, edgecolor="white", linewidth=0.5)
         ax.axvline(vals.median(), color="#000000", lw=1.2, ls="--")
-        ax.text(0.97, 0.95, f"median={vals.median():.3f}",
-                transform=ax.transAxes, ha="right", va="top", fontsize=9)
+        ax.set_title(f"Median = {vals.median():.3f}", fontsize=10)
         ax.set_xlabel(name)
         ax.set_ylabel("events")
         ax.spines[["top", "right"]].set_visible(False)
@@ -89,7 +88,7 @@ def fig_iou_vs_burnfraction(oof, out_dir):
 
 
 def _representative_events(oof, k=3):
-    s = oof.sort_values("iou").reset_index(drop=True)
+    s = oof.dropna(subset=["iou"]).sort_values(["iou", "event_id"]).reset_index(drop=True)
     n = len(s)
     low = s.iloc[:k]
     high = s.iloc[-k:]
@@ -100,9 +99,10 @@ def _representative_events(oof, k=3):
 
 def fig_representative(oof, img_split, out_dir, k=3):
     low, med, high = _representative_events(oof, k)
-    groups = [("low IoU", low), ("median IoU", med), ("high IoU", high)]
-    fig, axes = plt.subplots(len(groups), 3 * k, figsize=(3 * k * 1.6,
-                                                         len(groups) * 1.9))
+    groups = [("Lowest", low), ("Middle", med), ("Highest", high)]
+    fig, axes = plt.subplots(len(groups), 3 * k, figsize=(3 * k * 1.6 + 1, 6.4))
+    fig.subplots_adjust(left=0.08, right=0.99, bottom=0.09, top=0.85,
+                        hspace=0.28, wspace=0.05)
     for gi, (label, sub) in enumerate(groups):
         for j, (_, row) in enumerate(sub.iterrows()):
             disp, mask = load_rgb_mask(row["image_id"],
@@ -113,18 +113,20 @@ def fig_representative(oof, img_split, out_dir, k=3):
             pred[mask >= 0] = pred_flat
             ax_rgb, ax_gt, ax_pd = (axes[gi, 3 * j], axes[gi, 3 * j + 1],
                                     axes[gi, 3 * j + 2])
-            ax_rgb.imshow(disp); ax_rgb.set_axis_off()
-            ax_gt.imshow(mask_rgb(mask)); ax_gt.set_axis_off()
-            ax_pd.imshow(mask_rgb(pred)); ax_pd.set_axis_off()
+            for ax, im in zip((ax_rgb, ax_gt, ax_pd), (disp, mask_rgb(mask), mask_rgb(pred))):
+                ax.imshow(im, interpolation="nearest")
+                ax.set_axis_off()
+            ax_rgb.set_title("RGB", fontsize=9)
+            ax_gt.set_title("Reference", fontsize=9)
+            ax_pd.set_title(f"IoU = {row['iou']:.3f}", fontsize=9, color=HUE)
             if j == 0:
-                ax_rgb.set_title(f"{label}\nIoU={row['iou']:.3f}",
-                                 fontsize=8, loc="left")
-            if gi == 0:
-                for ax, t in [(ax_rgb, "RGB"), (ax_gt, "ground truth"),
-                              (ax_pd, "Prithvi pred")]:
-                    ax.set_title(t, fontsize=8)
-    fig.suptitle("Prithvi linear probe — representative predictions (low / median / high IoU)")
-    fig.tight_layout()
+                ax_rgb.text(-0.12, 0.5, label, transform=ax_rgb.transAxes,
+                            ha="right", va="center", weight="bold", fontsize=9)
+    fig.suptitle(f"Prithvi linear probe predictions for the lowest, middle and highest "
+                 f"{k} events by IoU", y=0.975)
+    fig.text(0.5, 0.025, "Each triplet shows the image, reference mask and prediction. "
+             "Red = burned     ·     Gray = unburned     ·     Black = excluded",
+             ha="center", fontsize=9, color=MUTED)
     p = os.path.join(out_dir, "fig_m4_representative_predictions.png")
     fig.savefig(p, dpi=150)
     plt.close(fig)
@@ -132,15 +134,16 @@ def fig_representative(oof, img_split, out_dir, k=3):
 
 
 def fig_paired_delta(oof, rf_oof, out_dir):
-    merged = rf_oof.merge(oof, on="event_id", suffixes=("_rf", "_pr"))
+    merged = rf_oof.merge(oof, on="event_id", suffixes=("_rf", "_pr"),
+                          validate="one_to_one")
     fig, axes = plt.subplots(2, 2, figsize=(9, 6))
     for ax, m in zip(axes.ravel(), ["iou", "dice", "auprc", "auroc"]):
         vals = (merged[f"{m}_pr"] - merged[f"{m}_rf"]).dropna()
         ax.hist(vals, bins=40, color=HUE, edgecolor="white", linewidth=0.5)
         ax.axvline(0, color="#000000", lw=1.0)
         ax.axvline(vals.mean(), color="#d7191c", lw=1.2, ls="--")
-        ax.text(0.97, 0.95, f"mean={vals.mean():+.4f}\nmedian={vals.median():+.4f}",
-                transform=ax.transAxes, ha="right", va="top", fontsize=8)
+        ax.set_title(f"Mean = {vals.mean():+.4f}    ·    Median = {vals.median():+.4f}",
+                     fontsize=9)
         ax.set_xlabel(f"$\\Delta$ {m} (Prithvi − RF)")
         ax.set_ylabel("events")
         ax.spines[["top", "right"]].set_visible(False)

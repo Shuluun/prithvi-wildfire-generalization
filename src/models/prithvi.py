@@ -9,12 +9,14 @@ Band order (== the HLS stack already validated in M2, ``src/features/spectral.py
 BLUE (B02), GREEN (B03), RED (B04), NIR_NARROW (B8A), SWIR_1 (B11), SWIR_2 (B12).
 """
 import hashlib
+import json
+from pathlib import Path
 
 import numpy as np
 import rasterio
 import torch
 
-from terratorch.datasets.utils import HLSBands
+from src.data.paths import RESULTS_ROOT
 
 # --------------------------------------------------------------------------
 # Frozen reflectance-scale (0-1) preprocessing constants — BurnScars downstream,
@@ -36,23 +38,54 @@ SELECTED_LAYERS = [5, 11, 17, 23]
 BACKBONE_NAME = "prithvi_eo_v2_300"
 MODEL_ID = "ibm-nasa-geospatial/Prithvi-EO-2.0-300M"
 CHECKPOINT_FILE = "Prithvi_EO_V2_300M.pt"
+FEATURE_LAYOUT = "patch_row_major_chw_v2"
+CACHE_ROOT = Path(RESULTS_ROOT) / "m4a" / FEATURE_LAYOUT
 
 
 def prithvi_bands():
     """The six HLS bands in the frozen semantic order (== merged.tif order)."""
+    from terratorch.datasets.utils import HLSBands
+
     return [HLSBands.BLUE, HLSBands.GREEN, HLSBands.RED,
             HLSBands.NIR_NARROW, HLSBands.SWIR_1, HLSBands.SWIR_2]
 
 
 def preprocessing_version():
     """Deterministic hash of the preprocessing identity (band order + mean/std),
-    recorded in every cached sample so cached features are never silently reused
-    against a different normalization."""
+    recorded in the cache manifest, separately from the spatial layout."""
     h = hashlib.sha256()
     h.update("|".join(BAND_ORDER).encode())
     h.update(REFLECTANCE_MEAN.tobytes())
     h.update(REFLECTANCE_STD.tobytes())
     return h.hexdigest()[:16]
+
+
+def cache_metadata():
+    """A legacy array has the same shape as a valid one. Require its identity too."""
+    return {
+        "feature_layout": FEATURE_LAYOUT,
+        "model_id": MODEL_ID,
+        "backbone": BACKBONE_NAME,
+        "checkpoint": CHECKPOINT_FILE,
+        "selected_layers": SELECTED_LAYERS,
+        "input_band_order": BAND_ORDER,
+        "preprocessing_version": preprocessing_version(),
+        "feature_dtype": "float16",
+        "num_frames": 1,
+        "n_events": 576,
+    }
+
+
+def load_cached_features(image_id):
+    """Read only completed, spatially aligned caches from this protocol."""
+    manifest = CACHE_ROOT / "m4a_cache_metadata.json"
+    if not manifest.is_file() or json.loads(manifest.read_text(encoding="utf-8")) != cache_metadata():
+        raise ValueError("Missing or incompatible Prithvi cache. Run "
+                         "python scripts/m4a_prithvi_feasibility.py extract")
+    a = np.load(CACHE_ROOT / "features" / f"{image_id}.npy", allow_pickle=False)
+    if a.shape != (len(SELECTED_LAYERS), 1024, 32, 32) or a.dtype != np.float16:
+        raise ValueError(f"Invalid Prithvi features for {image_id}: {a.shape} {a.dtype}")
+    return a
 
 
 def build_backbone(device=None):
@@ -107,7 +140,7 @@ def to_input_tensor(img, device=None):
 def extract_layer_features(model, x):
     """Run the frozen encoder and return the selected layers as spatial maps.
 
-    Returns a dict {layer_index: tensor (1, 1024, H', W')} with the CLS token
+    Returns a dict {layer_index: tensor (B, 1024, H', W')} with the CLS token
     removed and patch tokens reshaped to their (square) spatial grid. H', W' are
     derived from the actual token count (not hard-coded), so native 512x512
     yields 32x32 maps.
@@ -118,7 +151,9 @@ def extract_layer_features(model, x):
         f = feats[li][:, 1:, :]  # drop CLS token
         b, n, c = f.shape
         h = w = int(round(n ** 0.5))
-        if h * w != n:
+        if n == 0 or h * w != n:
             raise ValueError(f"layer {li}: {n} tokens is not a square grid")
-        out[li] = f.reshape(b, c, h, w).contiguous()
+        # Token r*w + col contains the entire feature vector at (r, col).
+        # A direct BCHW reshape would silently exchange patches and channels.
+        out[li] = f.transpose(1, 2).reshape(b, c, h, w).contiguous()
     return out

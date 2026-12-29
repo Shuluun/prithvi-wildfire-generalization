@@ -4,7 +4,7 @@ Subcommands:
   verify   load the foundation backbone, verify architecture + full freeze,
            and empirically confirm native 512x512 inference (dynamic sincos
            positional embedding; no resize, no pos-embed adaptation).
-  smoke    preprocessing sanity checks + encoder smoke test on 5-10 real chips.
+  smoke    preprocessing sanity checks + encoder smoke test on four real chips.
   extract  cache frozen [5,11,17,23] layer representations for all 576 primary
            Wildfire events (float16) on D:.
   sanity   numerical cache sanity: re-extract a sample and compare to cache.
@@ -16,7 +16,6 @@ Usage (from repo root):
   python scripts/m4a_prithvi_feasibility.py sanity
 """
 import argparse
-import gc
 import json
 import os
 import sys
@@ -31,7 +30,7 @@ from src.data.paths import HLS_BURN_SCARS_DIR, METADATA_ROOT, RESULTS_ROOT  # no
 from src.models import prithvi  # noqa: E402
 
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
-CACHE_ROOT = os.path.join(RESULTS_ROOT, "m4a", "prithvi_cache")
+CACHE_ROOT = prithvi.CACHE_ROOT
 
 
 # --------------------------------------------------------------------------
@@ -160,17 +159,13 @@ def cmd_extract():
 
     feat_dir = os.path.join(CACHE_ROOT, "features")
     os.makedirs(feat_dir, exist_ok=True)
-    meta = {
-        "model_id": prithvi.MODEL_ID,
-        "backbone": prithvi.BACKBONE_NAME,
-        "checkpoint": prithvi.CHECKPOINT_FILE,
-        "selected_layers": prithvi.SELECTED_LAYERS,
-        "input_band_order": prithvi.BAND_ORDER,
-        "preprocessing_version": prithvi.preprocessing_version(),
-        "feature_dtype": "float16",
-        "num_frames": 1,
-        "n_events": int(len(primary)),
-    }
+    meta = prithvi.cache_metadata()
+    if (len(primary) != meta["n_events"] or not primary["image_id"].is_unique
+            or not primary["event_id"].is_unique):
+        raise ValueError("Expected one chip per primary wildfire")
+    # Invalidate any previous completion marker during extraction.
+    manifest = CACHE_ROOT / "m4a_cache_metadata.json"
+    manifest.unlink(missing_ok=True)
     rows = []
     t_start = time.time()
     for i, (_, r) in enumerate(primary.iterrows()):
@@ -185,6 +180,8 @@ def cmd_extract():
         stacked = np.stack([feats[li][0].cpu().numpy().astype(np.float16)
                             for li in prithvi.SELECTED_LAYERS], axis=0)
         # stacked: (4, 1024, H', W') fp16
+        if stacked.shape != (4, 1024, 32, 32) or not np.isfinite(stacked).all():
+            raise ValueError(f"Invalid frozen features for {image_id}")
         fpath = os.path.join(feat_dir, f"{image_id}.npy")
         np.save(fpath, stacked)
         h, w = stacked.shape[2], stacked.shape[3]
@@ -198,11 +195,9 @@ def cmd_extract():
             print(f"  cached {i+1}/{len(primary)}  "
                   f"({(time.time()-t_start)/60:.1f} min elapsed)")
 
-    with open(os.path.join(CACHE_ROOT, "m4a_cache_metadata.json"), "w",
-              encoding="utf-8") as fh:
-        json.dump(meta, fh, indent=2)
     pd.DataFrame(rows).to_csv(os.path.join(CACHE_ROOT, "m4a_cache_index.csv"),
                               index=False)
+    manifest.write_text(json.dumps(meta, indent=2), encoding="utf-8")
     print(f"extract: cached {len(rows)} events in {feat_dir}")
     print(f"total wall-clock: {(time.time()-t_start)/60:.1f} min")
 
@@ -216,24 +211,23 @@ def cmd_sanity(n=4):
     attrs = pd.read_csv(os.path.join(METADATA_ROOT, "event_attributes.csv"))
     primary = attrs[attrs["incid_type"] == "Wildfire"]
     img_split = dict(zip(primary["image_id"], primary["split"]))
-    feat_dir = os.path.join(CACHE_ROOT, "features")
-
     sample = primary.sample(n=n, random_state=0)
     max_abs_diff = 0.0
     for _, r in sample.iterrows():
         image_id = r["image_id"]
-        cached = np.load(os.path.join(feat_dir, f"{image_id}.npy"))  # fp16
+        cached = prithvi.load_cached_features(image_id)
         mp = os.path.join(HLS_BURN_SCARS_DIR, img_split[image_id],
                           image_id + "_merged.tif")
         img, _ = prithvi.load_chip_bands_and_mask(mp)
         norm = prithvi.normalize_chip(img)
         x = prithvi.to_input_tensor(norm, device=DEVICE)
         with torch.no_grad():
-            feats = prithvi.extract_layer_features(model, x)
-        fresh = np.stack([feats[li][0].cpu().numpy().astype(np.float32)
-                          for li in prithvi.SELECTED_LAYERS], axis=0)
-        assert cached.shape == fresh.shape, (cached.shape, fresh.shape)
-        assert np.isfinite(cached).all(), "cached has non-finite values"
+            # Independent reference from TerraTorch, bypassing our own reshape.
+            tokens = model.forward_features(x)
+            maps = model.prepare_features_for_image_model(
+                [tokens[li] for li in prithvi.SELECTED_LAYERS])
+        fresh = np.stack([m[0].cpu().numpy() for m in maps])
+        np.testing.assert_array_equal(cached, fresh.astype(np.float16))
         d = float(np.max(np.abs(cached.astype(np.float32) - fresh)))
         max_abs_diff = max(max_abs_diff, d)
         print(f"  {image_id[:40]} shape={cached.shape} max_abs_diff={d:.4e}")
